@@ -18,7 +18,6 @@ private import odood.cli.core.program: OdoodProgram;
  * owned by the server user. */
 private void warnRootOwnedByServerUser(in Project project) {
     import core.sys.posix.unistd: geteuid;
-    import std.file: DirEntry;
     import theprocess: getSystemUser;
 
     static bool warned = false;
@@ -28,7 +27,7 @@ private void warnRootOwnedByServerUser(in Project project) {
     auto server_user = getSystemUser(project.odoo.server_user);
     if (server_user.isNull || server_user.get.uid == 0)
         return;
-    if (DirEntry(project.project_root.toString).statBuf.st_uid != server_user.get.uid)
+    if (project.project_root.owner.uid != server_user.get.uid)
         return;
 
     warned = true;

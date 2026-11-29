@@ -57,8 +57,8 @@
 - Library: the `Assembly` constructor takes an `AssemblyDefinition` instead of
   an `AssemblySpec`, and `Assembly.sync` also writes the files `packaging` asks
   for.
-- Requires `theprocess` 0.1.3 and `peque` 0.4.0; building with DMD needs DMD
-  2.113 or newer.
+- Requires `thepath` 2.5.0, `theprocess` 0.1.3 and `peque` 0.4.0; building
+  with DMD needs DMD 2.113 or newer.
 
 ### Deprecated
 
