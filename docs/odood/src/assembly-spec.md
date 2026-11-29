@@ -167,6 +167,9 @@ definition. `release` writes its files from the new version, and commits them
 before tagging, so the tag holds them. Each option is a boolean; with none on,
 the section is left out of the file.
 
+Turning an option off stops odood writing the file; it does not remove it.
+Remove a file you no longer want from the repository yourself.
+
 The flags that choose these files for one run (`--changelog`,
 `--version-file`, `--addons-list-md`, `--addons-list-csv` and `--dockerfile`
 of `odood assembly sync` and `release`) are deprecated and will be removed in
