@@ -199,7 +199,7 @@ Project deployOdoo(in DeployConfig config) {
 
     if (!systemUserExists(project.odoo.server_user))
         createSystemUser(
-            project.project_root,
+            config.server_user_home,
             project.odoo.server_user,
             config.odoo.server_user_uid,
             config.odoo.server_user_gid);
@@ -238,10 +238,12 @@ Project deployOdoo(in DeployConfig config) {
     project.server.getConfigDataDir.chown(pw_odoo.pw_uid, pw_odoo.pw_gid);
     project.server.getConfigDataDir.setAttributes(octal!750);
 
-    // Make Odoo owner of project root (/opt/odoo), but not recursively,
-    // thus, Odoo will be able to create files there,
-    // but will not be allowed to change existing files.
-    project.project_root.chown(pw_odoo.pw_uid, pw_odoo.pw_gid);
+    // The project root belongs to root, like the code and configuration in
+    // it. Odoo writes to its home instead.
+    project.project_root.chown(0, 0);
+    config.server_user_home.mkdir(true);
+    config.server_user_home.chown(pw_odoo.pw_uid, pw_odoo.pw_gid);
+    config.server_user_home.setAttributes(octal!750);
 
     // Initialize assembly if specified
     if (!config.assembly_repo.isNull) {
@@ -292,12 +294,11 @@ Project deployOdoo(in DeployConfig config) {
 }
 
 
-// The files deploy writes agree on the env file: it parses, and the
-// service definitions load the file odood reads.
+// The files deploy writes agree on the env file: it parses, and the systemd
+// service loads the file odood reads. The init script does not read it.
 unittest {
     import unit_threaded.assertions;
     import std.algorithm.searching: canFind;
-    import std.string: indexOf;
     import thepath.utils: createTempPath;
     import odood.lib.env_file: parseEnvFile;
 
@@ -323,10 +324,8 @@ unittest {
         .canFind("\nEnvironmentFile=-" ~ project.odoo_env_file.toString ~ "\n")
         .shouldBeTrue;
 
-    // The init script reads the file before setting its own variables, so
-    // a line in the file cannot change, for example, the user Odoo runs as.
     immutable init_script = renderFile!("templates/deploy/init.d.tmpl", project, config);
-    immutable env_at = init_script.indexOf(`. "` ~ project.odoo_env_file.toString ~ `"`);
-    (env_at >= 0).shouldBeTrue;
-    (env_at < init_script.indexOf("\nUSER=")).shouldBeTrue;
+    init_script.canFind(project.odoo_env_file.toString).shouldBeFalse;
+    init_script.canFind("\nexport REQUESTS_CA_BUNDLE=\"/etc/ssl/my certs/ca.pem\"\n")
+        .shouldBeTrue;
 }

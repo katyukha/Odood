@@ -164,19 +164,55 @@ server was deployed elsewhere.
    sudo systemctl enable --now odoo
    ```
 
-   **Without systemd:** in `/etc/odood.yml`, in the `odoo` section, set
-   `server-supervisor: odood` and `pidfile: /opt/odoo/odoo.pid`, start Odoo with
-   `sudo odood server start`, and add that command to the host's boot as above. The
-   pidfile has to move: with the odood supervisor, Odoo writes it as the Odoo user, who
-   cannot write to `/var/run`.
+   **Without systemd:** first give the Odoo user its own home, as in
+   [Securing an existing deployment](#securing-an-existing-deployment). Then in
+   `/etc/odood.yml`, in the `odoo` section, set `server-supervisor: odood` and
+   `pidfile: /opt/odoo/home/odoo.pid`, start Odoo with `sudo odood server start`, and
+   add that command to the host's boot as above. The pidfile has to move: with the
+   odood supervisor, Odoo writes it as the Odoo user, who cannot write to `/var/run`.
+
+## File ownership
+
+`odood deploy` keeps the installation (`/opt/odoo` by default) owned by `root`, so
+that Odoo cannot change its own code or configuration. The Odoo user owns only:
+
+- `data/`: Odoo's data directory (filestore, sessions);
+- `logs/`: the server log;
+- `home/`: its home directory, which also holds the pidfile when odood itself starts
+  and stops Odoo (`--supervisor=odood`).
+
+The installation directory itself must belong to `root` too.
+
+### Securing an existing deployment
+
+Deployments made by odood 0.7.1 or older have `/opt/odoo` owned by the Odoo user, as
+its home directory. `odood` warns about it when run as `root`. To fix it (default
+paths and user; adjust them if the server was deployed elsewhere):
+
+```bash
+sudo systemctl stop odoo        # or: sudo odood server stop
+
+# A home of its own for the Odoo user.
+sudo install -d -o odoo -g odoo -m 750 /opt/odoo/home
+sudo usermod --home /opt/odoo/home odoo
+
+sudo chown root:root /opt/odoo
+sudo chmod 755 /opt/odoo
+
+sudo systemctl start odoo       # or: sudo odood server start
+```
+
+With the odood supervisor (`server-supervisor: odood` in `/etc/odood.yml`), also set
+`pidfile: /opt/odoo/home/odoo.pid` in the `odoo` section before starting Odoo.
 
 ## Environment variables
 
 Environment variables for Odoo, such as `REQUESTS_CA_BUNDLE`,
 go in `conf/odoo.env` (`/opt/odoo/conf/odoo.env` by default).
 Both the Odoo service and `odood` read this file: the systemd service through `EnvironmentFile=`,
-the deprecated init script by sourcing it, and `odood` whenever it runs Odoo itself, for example to update addons,
+and `odood` whenever it runs Odoo itself, for example to update addons,
 create or restore databases, or run tests.
+The deprecated init script does not read it.
 So `sudo odood addons update` runs Odoo with the same variables as the service,
 even though `sudo` does not pass on your shell's environment.
 

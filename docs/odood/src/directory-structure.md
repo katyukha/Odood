@@ -20,6 +20,7 @@ Odood project root directory contains following folders:
 
 Optional directories:
 - `assembly` - if the project is configured to use assembly, this directory contains the assembly repository
+- `home` - on a deployed instance, the home directory of the Odoo user (see [File ownership](./production-deployment.md#file-ownership))
 - `cache` - various caches; for example, git sources defined in an assembly spec are cloned here and reused for subsequent sync operations
 - `scripts` - project-level [custom scripts](./custom-scripts.md) resolvable by name in `odood script py|sql` and the test-runner script hooks
 

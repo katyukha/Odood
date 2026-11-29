@@ -2,6 +2,7 @@ module odood.cli.core.command;
 
 private import std.exception: enforce;
 private import std.format: format;
+private import std.logger: warningf;
 private import std.typecons: Nullable, nullable;
 
 private import darkcommand: Command;
@@ -10,6 +11,33 @@ private import thepath: Path;
 private import odood.project: Project;
 private import odood.cli.core.exception: OdoodCLIException;
 private import odood.cli.core.program: OdoodProgram;
+
+
+/* The project root of a deployment has to be owned by root, like the code
+ * and configuration in it; a deployment made by odood 0.7.1 or older has it
+ * owned by the server user. */
+private void warnRootOwnedByServerUser(in Project project) {
+    import core.sys.posix.unistd: geteuid;
+    import std.file: DirEntry;
+    import theprocess: getSystemUser;
+
+    static bool warned = false;
+    if (warned || project.odoo.server_user.length == 0 || geteuid != 0)
+        return;
+
+    auto server_user = getSystemUser(project.odoo.server_user);
+    if (server_user.isNull || server_user.get.uid == 0)
+        return;
+    if (DirEntry(project.project_root.toString).statBuf.st_uid != server_user.get.uid)
+        return;
+
+    warned = true;
+    warningf(
+        "The project root %s is owned by the Odoo user '%s'; it should " ~
+        "be owned by root. See 'Securing an existing deployment' in the " ~
+        "production deployment docs.",
+        project.project_root, project.odoo.server_user);
+}
 
 
 /** Base class for all Odood CLI commands.
@@ -38,13 +66,17 @@ class OdoodCommand: Command {
       **/
     Project loadProject() {
         auto config_path = explicitConfigPath;
-        if (config_path.isNull)
-            return Project.loadProject;
+        if (config_path.isNull) {
+            auto project = Project.loadProject;
+            warnRootOwnedByServerUser(project);
+            return project;
+        }
         auto res = Project.maybeLoadProject(Path(config_path.get));
         enforce!OdoodCLIException(
             !res.isNull,
             "Cannot load Odood project from '%s' (--config): expected a path to odood.yml or to a directory containing it.".format(
                 config_path.get));
+        warnRootOwnedByServerUser(res.get);
         return res.get;
     }
 
@@ -53,8 +85,12 @@ class OdoodCommand: Command {
       **/
     Nullable!Project maybeLoadProject() {
         auto config_path = explicitConfigPath;
-        if (config_path.isNull)
-            return Project.maybeLoadProject;
+        if (config_path.isNull) {
+            auto res = Project.maybeLoadProject;
+            if (!res.isNull)
+                warnRootOwnedByServerUser(res.get);
+            return res;
+        }
         return loadProject().nullable;
     }
 }

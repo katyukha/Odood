@@ -6,126 +6,96 @@
 
 - `ODOOD_GIT_CREDENTIALS`: credentials for private https repositories by URL
   prefix, one `<prefix> <user>:<token>` per line. Used by `odood repo add`,
-  `addons add --odoo-requirements` (and the repositories it fetches),
-  `odood repo pull-all`, and assembly sources without
-  `ODOOD_ASSEMBLY_<name|group>_CRED`.
-- Environment variables for Odoo in `conf/odoo.env`, loaded by the systemd
-  service, the init script and every Odoo process odood starts, so the service
-  and `sudo odood ...` run Odoo with the same variables. odood's own
-  environment wins over the file, and lines a shell and systemd would read
-  differently are refused. `odood deploy` creates it; on an existing
-  deployment, create it and add `EnvironmentFile=-/opt/odoo/conf/odoo.env` to
-  the service.
-- `--with-odoo-requirements` for `odood assembly upgrade` and `pull --link`:
-  Odoo's `requirements.txt` joins the addons' install, so pip keeps, and puts
-  back, the versions Odoo pins.
+  `addons add --odoo-requirements`, `repo pull-all` and assembly sources
+  without `ODOOD_ASSEMBLY_<name|group>_CRED`.
+- `conf/odoo.env`: environment variables for Odoo, loaded by the systemd
+  service and by every Odoo process odood starts. `odood deploy` creates it; on
+  an existing deployment, add `EnvironmentFile=-/opt/odoo/conf/odoo.env` to the
+  service. The deprecated init script does not read it.
+- `--with-odoo-requirements` for `odood assembly upgrade` and `pull --link`.
 - Assembly definition (`odood-assembly.yml`), new top-level sections:
-  - `system-packages.deb`: Debian packages the addons need on any host. The
-    generated `Dockerfile` and `odood deploy --assembly-repo` install them; on
-    existing servers `odood assembly install-system-packages` and
-    `upgrade --install-system-packages` (as root) install the missing ones,
-    and `link` warns about them. `add-system-package` / `remove-system-package`
-    edit the list. `spec.system-packages`, where 0.7.2-dev.1 kept it, is read
-    with a warning until 0.8.0; saving the file moves it to the top level.
+  - `system-packages.deb`: Debian packages the addons need. The generated
+    `Dockerfile` and `odood deploy --assembly-repo` install them; on existing
+    servers use `odood assembly install-system-packages` or
+    `upgrade --install-system-packages` (as root). Edit the list with
+    `add-system-package` / `remove-system-package`.
   - `packaging`: the files `odood assembly sync` and `release` generate
     (`changelog`, `version-file`, `addons-list-md`, `addons-list-csv`,
-    `dockerfile.generate`), so CI, a release by hand and any tool using the
-    library write the same ones. `dockerfile.with-odoo-requirements` makes the `Dockerfile` link
-    with `--with-odoo-requirements`; a conflicting addon requirement then
-    fails the build with `ResolutionImpossible`.
+    `dockerfile.generate`, `dockerfile.with-odoo-requirements`).
   - `meta.format-version`: the file's format, written on every save. A format
-    newer than the running odood is refused with a message to upgrade it; a
-    file without it is format 1.
-- Unknown keys in the assembly definition are warned about, named in full
-  (`spec.sources-list[oca_web].access_group`). A file from a newer odood still
-  loads, but commands that save it refuse to run instead of dropping them.
+    newer than the running odood is refused.
+- Unknown keys in the assembly definition are warned about, and commands that
+  save the file refuse to run while it has them.
 - Library: `gitCredentialEnv`, `resolveGitCredentialEnv`,
-  `RepositoryManager.withCredentials`; `odood.lib.deb`; `odood.lib.env_file`,
-  `Project.odoo_env_file`, `Project.odooEnv`; `AssemblyDefinition` with
-  `unknownKeys`; on `Assembly`: `system_packages`, `packaging`,
-  `setPackaging`, `installSystemPackages`, `addSystemPackageDeb` /
-  `removeSystemPackageDeb`, `generateReleaseFiles`. `Assembly.sync` also
-  writes the files `packaging` asks for.
+  `RepositoryManager.withCredentials`, `odood.lib.deb`, `odood.lib.env_file`,
+  `Project.odooEnv`, `AssemblyDefinition`, `GitRepository.pushWithTag`; on
+  `Assembly`: `system_packages`, `packaging`, `setPackaging`,
+  `installSystemPackages`, `addSystemPackageDeb` / `removeSystemPackageDeb`,
+  `generateReleaseFiles`.
 
 ### Changed
 
 - Upgrade every odood that works on an assembly (CI images, other tools)
-  before moving the deprecated flags into `packaging`: 0.7.1 ignores the new
-  sections in `sync` and `release`, and drops them when it saves the file.
+  before using the new sections: 0.7.1 ignores them, and drops them when it
+  saves the file.
+- `odood deploy` leaves the installation directory (`/opt/odoo`) owned by root
+  and gives the Odoo user a home of its own, `/opt/odoo/home`. odood warns
+  about existing deployments: see "Securing an existing deployment" in the
+  production deployment docs.
+- Git passwords and tokens are shown as `***` in git output and in the git
+  commands odood prints.
 - Credentials from `ODOOD_ASSEMBLY_<name|group>_CRED` work alongside a
-  `GIT_CONFIG_COUNT` in the environment, reach only the source's host, and
-  replace the other credential helpers for that host.
-- Git passwords and tokens, in a URL or from the credential variables, are
-  shown as `***` in git output and in git commands odood prints; so is the user
-  of an http(s) URL, which may be a token.
+  `GIT_CONFIG_COUNT` in the environment and reach only the source's host.
 - Odoo started by odood as the server user gets that user's `USER` and
-  `LOGNAME`, as under systemd, instead of the caller's.
-- `odood assembly link` and `odood addons link` refuse
-  `--with-odoo-requirements` together with `--individual-requirements`, which
-  ignored it.
-- `odood assembly release --dry-run` always prints the changelog preview, and
-  `sync --changelog-preview` warns without `packaging.changelog`: no release
-  would replace its `## Unreleased` section.
-- A Dockerfile for a flat assembly (`--dockerfile`, or
-  `Assembly.generateDockerfile`) is refused instead of written without the
-  addons.
-- Docs and messages call the whole `odood-assembly.yml` the *assembly
-  definition*; `spec` is one of its sections. Its errors start with
-  "Invalid assembly definition:".
+  `LOGNAME`.
+- `--with-odoo-requirements` is refused together with
+  `--individual-requirements`.
+- `odood assembly release --dry-run` always prints the changelog preview.
+- A Dockerfile is refused for a flat assembly.
+- The whole `odood-assembly.yml` is now called the *assembly definition*;
+  `spec` is one of its sections.
 - Library: the `Assembly` constructor takes an `AssemblyDefinition` instead of
-  an `AssemblySpec` (`AssemblyDefinition d; d.spec = spec;`).
-- Requires `theprocess` 0.1.3 and `peque` 0.4.0, so building with DMD needs
-  DMD 2.113 or newer (LDC is not affected).
+  an `AssemblySpec`, and `Assembly.sync` also writes the files `packaging` asks
+  for.
+- Requires `theprocess` 0.1.3 and `peque` 0.4.0; building with DMD needs DMD
+  2.113 or newer.
 
 ### Deprecated
 
-- The init-script supervisor (`--supervisor=init-script`). odood 0.8.0 removes
-  it completely, starting and stopping existing init scripts included: before
-  upgrading, move such deployments to systemd, or without systemd to the odood
-  supervisor (see "Init scripts (deprecated)" in the production deployment
-  docs).
-- The assembly requirements lock, removed in 0.8.0: `requirements.lock.txt`,
-  `odood assembly sync --generate-lock` and its `--with-odoo-requirements`. It
-  freezes the whole virtualenv, including where Odoo is installed on that
-  machine. Pin versions in the assembly's `requirements.txt` and link with
-  `--with-odoo-requirements`. Library: `ProjectAssembly.generateRequirementsLock`
-  and `ProjectAssembly.sync(generate_lock, ...)`.
-- `--changelog`, `--version-file`, `--addons-list-md`, `--addons-list-csv` and
-  `--dockerfile` of `odood assembly sync` and `release`, removed in 0.8.0: set
-  the matching `packaging` key instead.
+All removed in odood 0.8.0:
+
+- The init-script supervisor (`--supervisor=init-script`): move such
+  deployments to systemd or to the odood supervisor (see "Init scripts
+  (deprecated)" in the production deployment docs).
+- The assembly requirements lock (`requirements.lock.txt`,
+  `odood assembly sync --generate-lock`): pin versions in the assembly's
+  `requirements.txt` and link with `--with-odoo-requirements`.
+- `--addons-list-md`, `--addons-list-csv` and `--dockerfile` of
+  `odood assembly sync` and `release`, and `--changelog` and `--version-file`
+  of `release`: set the matching `packaging` key.
+- `spec.system-packages` in the assembly definition: use the top-level
+  `system-packages`.
 
 ### Fixed
 
-- Downloads no longer save an HTTP error page as the file (which then failed
-  with `GZIP: inflate failed`) or leave a partial file in the cache. Rate
-  limits, server errors and connections closed early are retried.
-- `odood assembly upgrade-sources` queries an ssh source as the user in its URL
-  (`git@`), and uses the job token on GitLab CI, as `sync` does.
-- `odood assembly upgrade` and `pull --link` relink with the assembly
-  definition the pull brought.
-- Git errors no longer show the credentials embedded in a repository URL.
-- `odood deploy --use-system-ca-bundle` also applies to the Odoo processes odood
-  starts itself, such as `addons update`, and to `--supervisor=odood`.
-- `odood server start` failed on servers deployed with `--supervisor=odood`:
-  the pidfile was in `/var/run`, where Odoo cannot write. New deployments keep
-  it in the project root; on an existing one, set `pidfile: /opt/odoo/odoo.pid`
-  in the `odoo` section of `/etc/odood.yml`.
+- Downloads no longer save an HTTP error page or a partial file; temporary
+  failures are retried.
+- `odood assembly upgrade-sources` uses the ssh user of the source URL, and
+  the job token on GitLab CI.
+- `odood assembly upgrade` and `pull --link` relink with the pulled assembly
+  definition.
+- Git errors no longer show credentials embedded in a repository URL.
+- `odood deploy --use-system-ca-bundle` also applies to the Odoo processes
+  odood starts itself.
+- `odood server start` works on servers deployed with `--supervisor=odood`:
+  the pidfile moved to the Odoo user's home.
 - The init script generated by `--supervisor=init-script` starts and stops
-  Odoo: it printed its usage instead, and used another pidfile than
-  `odood server`.
-- `odood assembly release --push`, `odood repo release --push` and
-  `odood repo hotfix release --push` push the branch and the release tag in one
-  atomic push: a remote that refuses either takes neither, instead of keeping a
-  release commit without its tag. The remote must support atomic pushes
-  (GitHub, GitLab and Gitea do). Library: `GitRepository.pushWithTag`.
-- `odood addons uninstall` uninstalls a module left `to upgrade` (for example
-  by an unfinished update of an addon removed from disk) instead of skipping it
-  as not installed; for a state Odoo cannot uninstall, it names the state.
-- The generated `Dockerfile` no longer fails for an assembly whose `origin` is
-  a local path (it gets no source label), and no longer has empty
-  `org.opencontainers.image.version` / `source` labels without a release or an
-  `origin`. Library: `GitRepository.getRemoteUrl` returns a remote that is a
-  filesystem path as a local URL.
+  Odoo.
+- `--push` of `odood assembly release`, `repo release` and
+  `repo hotfix release` pushes the branch and the tag in one atomic push.
+- `odood addons uninstall` uninstalls a module left `to upgrade`.
+- The generated `Dockerfile` works for an assembly whose `origin` is a local
+  path, and has no empty labels.
 
 ## Release 0.7.1 (2026-11-06)
 
