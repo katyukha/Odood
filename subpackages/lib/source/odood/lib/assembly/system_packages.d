@@ -10,7 +10,7 @@ private import std.exception: enforce;
 private import std.format: format;
 private import std.typecons: Nullable, nullable;
 
-private import dyaml: Node;
+private import dyaml: Node, NodeType;
 
 private import odood.lib.assembly.exception: OdoodAssemblyInvalidSpecException;
 private import odood.lib.assembly.unknown_keys: enforceMapping, findUnknownKeys;
@@ -29,12 +29,21 @@ struct AssemblySystemPackages {
       **/
     this(in Node section) {
         enforceMapping(section, "system-packages", "deb: [ghostscript]");
-        if (section.containsKey("deb"))
-            foreach(node; section["deb"].sequence) {
-                auto name = node.as!string;
-                enforceDebPackageName(name);
-                _deb ~= name;
-            }
+        if (!section.containsKey("deb"))
+            return;
+        enforce!OdoodAssemblyInvalidSpecException(
+            section["deb"].type == NodeType.sequence,
+            "Invalid assembly definition: 'system-packages.deb' must be a " ~
+            "list of package names, e.g. 'deb: [ghostscript]'");
+        foreach(node; section["deb"].sequence) {
+            enforce!OdoodAssemblyInvalidSpecException(
+                node.type == NodeType.string,
+                "Invalid assembly definition: 'system-packages.deb' must " ~
+                "list package names only");
+            auto name = node.as!string;
+            enforceDebPackageName(name);
+            _deb ~= name;
+        }
     }
 
     /// The unknown keys of a valid `system-packages` section at `path`, fully
@@ -97,6 +106,8 @@ unittest {
         Loader.fromString(section).load());
 
     load("[ghostscript]").shouldThrow!OdoodAssemblyInvalidSpecException;
+    load("deb: ghostscript").shouldThrow!OdoodAssemblyInvalidSpecException;
+    load("deb: [{name: ghostscript}]").shouldThrow!OdoodAssemblyInvalidSpecException;
     load("deb: ['--allow-unauthenticated']")
         .shouldThrow!OdoodAssemblyInvalidSpecException;
 }

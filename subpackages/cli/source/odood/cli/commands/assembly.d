@@ -191,7 +191,7 @@ class CommandAssemblySync: AssemblyCommandBase {
         this.addFlag!(changelogPreview)("", "changelog-preview",
             "Write CHANGELOG.md with the pending changes under an "
             ~ "'## Unreleased' heading. No version is assigned; "
-            ~ "'odood assembly release --changelog' replaces the section.");
+            ~ "a release replaces the section when 'packaging.changelog' is set.");
         this.addFlag!(dockerfile)("", "dockerfile", deprecatedFlagHelp(
             "packaging.dockerfile.generate", "Generate Dockerfile for assembly."));
         this.addFlag!(addonsListMd)("", "addons-list-md", deprecatedFlagHelp(

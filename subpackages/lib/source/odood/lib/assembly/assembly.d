@@ -20,6 +20,7 @@ private import versioned: Version, VersionPart;
 
 private import odood.lib.assembly.exception:
     OdoodAssemblyException,
+    OdoodAssemblyInvalidSpecException,
     OdoodAssemblyNothingToCommitException;
 private import odood.lib.assembly.spec;
 private import odood.lib.assembly.definition: enforceDockerfileLayout;
@@ -839,11 +840,23 @@ class Assembly {
             generateAddonsList(md: packaging.addons_list_md, csv: packaging.addons_list_csv);
     }
 
-    /// Pull the assembly repo, and reload the assembly definition it brings.
+    /** Pull the assembly repo, and reload the assembly definition it brings.
+      *
+      * Throws: `OdoodAssemblyInvalidSpecException` when this odood cannot read
+      * the definition the pull brought. The repository is then already at the
+      * pulled commit, and the assembly keeps the definition it had.
+      **/
     void pull() {
         infof("Assembly Pull: Pulling changes for assembly.");
         infof("Assembly Pull: Completed: %s.", repo.pull.ensureOk);
-        _definition = readDefinition(dyaml.Loader.fromFile(spec_path.toString).load());
+        try
+            _definition = readDefinition(dyaml.Loader.fromFile(spec_path.toString).load());
+        catch (OdoodAssemblyInvalidSpecException e)
+            throw new OdoodAssemblyInvalidSpecException(
+                ("The assembly at %s is pulled, but this odood cannot read the " ~
+                 "assembly definition the pull brought, so nothing was done " ~
+                 "after the pull: %s").format(_path, e.msg),
+                e);
     }
 
     void push(in string branch_name=null) {
@@ -1728,5 +1741,17 @@ unittest {
     other.repo.gitCmd.withArgs("push", "origin", "HEAD:17.0").execute.ensureOk(true);
 
     assembly.pull();
+    assembly.system_packages.deb.should == ["ghostscript"];
+
+    // A definition this odood cannot read: the error says the pull is done,
+    // and the assembly keeps the definition it had.
+    other.spec_path.writeFile("meta:\n  format-version: 99\nspec:\n  addons-list: []\n");
+    other.repo.add(other.spec_path);
+    other.repo.commit("Newer format");
+    other.repo.gitCmd.withArgs("push", "origin", "HEAD:17.0").execute.ensureOk(true);
+
+    auto error = assembly.pull().shouldThrow!OdoodAssemblyInvalidSpecException;
+    error.msg.canFind("is pulled").shouldBeTrue;
+    error.msg.canFind("format version 99").shouldBeTrue;
     assembly.system_packages.deb.should == ["ghostscript"];
 }
