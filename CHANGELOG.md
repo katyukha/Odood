@@ -93,7 +93,9 @@ All removed in odood 0.8.0:
   Odoo.
 - `--push` of `odood assembly release`, `repo release` and
   `repo hotfix release` pushes the branch and the tag in one atomic push.
-- `odood addons uninstall` uninstalls a module left `to upgrade`.
+- `odood addons uninstall` uninstalls a module left `to upgrade`. On Odoo 19
+  and newer it needs lodoo 0.5.10: in an existing project, run
+  `odood venv pip -- install -U lodoo`.
 - The generated `Dockerfile` works for an assembly whose `origin` is a local
   path, and has no empty labels.
 

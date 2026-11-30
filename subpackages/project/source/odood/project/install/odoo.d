@@ -96,7 +96,8 @@ void installOdoo(in Project project) {
     // Install python dependecnies
     string[] py_packages = [
         "phonenumbers", "python-slugify",
-        "cffi", "python-magic", "lodoo",
+        // 0.5.10 uninstalls a module left 'to upgrade' on Odoo 19+.
+        "cffi", "python-magic", "lodoo>=0.5.10",
         "packaging",
     ];
 
