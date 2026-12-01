@@ -4,8 +4,8 @@
 		"dshould": "1.9.0",
 		"odood": {"path":"../../"},
 		"prettyprint": "1.0.9",
-		"thepath": "2.4.0",
-		"theprocess": "0.1.2",
+		"thepath": "2.5.0",
+		"theprocess": "0.1.3",
 		"unit-threaded": "2.2.6"
 	}
 }

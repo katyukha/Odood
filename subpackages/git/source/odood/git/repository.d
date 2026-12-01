@@ -16,6 +16,7 @@ private import thepath: Path;
 private import odood.exception: OdoodException;
 private import theprocess;
 private import odood.git: getGitTopLevel, gitProcess, GIT_REF_WORKTREE, GitURL;
+private import odood.git.url: redactCredentials, credentialValues;
 private import odood.git.remote: GitRemote;
 private import odood.git.pull: GitPullStatus, GitPullResult;
 
@@ -73,8 +74,7 @@ class GitRepository {
     /// parsing regardless of the user's locale (an explicit LC_ALL in the
     /// repo's env still wins, as _env is applied on top).
     auto gitCmd() const {
-        return gitProcess
-            .withEnv(_env)
+        return gitProcess(_env)
             .inWorkDir(_path);
     }
 
@@ -88,7 +88,7 @@ class GitRepository {
       * Returns: GitRepository instance
       **/
     static auto initialize(in Path path, in string[string] env=null) {
-        gitProcess.withEnv(env).withArgs("init", path.toString).execute.ensureOk(true);
+        gitProcess(env).withArgs("init", path.toString).execute.ensureOk(true);
         return new GitRepository(path, env);
     }
 
@@ -624,7 +624,9 @@ class GitRepository {
             .isOk;
     }
 
-    /** Get remote url for specified remote
+    /** Get remote url for specified remote. A remote that is a filesystem
+      * path, as `git clone /path` records it, is returned as a local URL
+      * (`isLocal`); a relative one is relative to the repository.
       **/
     auto getRemoteUrl(in string name) const {
         string res = gitCmd
@@ -633,6 +635,10 @@ class GitRepository {
             .execute
             .ensureOk(true)
             .output.strip;
+        if (res.startsWith("/"))
+            return GitURL(Path(res));
+        if (res.startsWith("./") || res.startsWith("../"))
+            return GitURL(_path.join(res));
         return GitURL(res);
     }
 
@@ -646,10 +652,12 @@ class GitRepository {
       **/
     void remoteAdd(in string name, in string url) const {
         gitCmd
+            .withMasked(credentialValues(url))
             .withArgs("remote", "add", name, url)
             .withFlag(std.process.Config.stderrPassThrough)
             .execute
-            .ensureOk("Cannot add remote '%s' at '%s'".format(name, url), true);
+            .ensureOk("Cannot add remote '%s' at '%s'".format(
+                name, redactCredentials(url)), true);
     }
 
     /// ditto. Uses the clone-ready URL form (credentials included).
@@ -1016,6 +1024,29 @@ class GitRepository {
 
         cmd.addArgs("commit", "-m", message);
         cmd.execute.ensureOk(true);
+    }
+
+    // The message is committed as given: lines starting with `#`, such as
+    // markdown headings, are text, not comments git would drop.
+    unittest {
+        import unit_threaded.assertions;
+        import thepath.utils: createTempPath;
+
+        auto root = createTempPath;
+        scope(exit) root.remove();
+
+        auto repo = GitRepository.initialize(root.join("repo"));
+        repo.path.join("f.txt").writeFile("v1");
+        repo.add(repo.path.join("f.txt"));
+
+        immutable message =
+            "Release 1.0\n\n### Added addons\n\n- `my_addon`\n\n#1 is not an issue";
+        repo.commit(message);
+
+        repo.gitCmd
+            .withArgs("log", "-1", "--format=%B")
+            .execute.ensureOk(true).output.strip
+            .shouldEqual(message);
     }
 
     /** List all tag names visible on the given remote.
@@ -1897,9 +1928,13 @@ class GitRepository {
       *         when the remote branch does not match its local
       *         remote-tracking ref (i.e. the remote moved since the last
       *         fetch).
+      *     with_tag = tag to push together with the branch, in one atomic
+      *         push (`git push --atomic`): the remote takes both or neither,
+      *         so its branch never carries a release commit without the
+      *         release tag.
       **/
     void push(in string branch_name=null, in string remote="origin",
-            in bool force_with_lease=false) const {
+            in bool force_with_lease=false, in string with_tag=null) const {
         auto current_branch = getCurrBranch();
         enforce!OdoodException(
             !current_branch.isNull,
@@ -1909,9 +1944,63 @@ class GitRepository {
         auto cmd = gitCmd.withArgs("push");
         if (force_with_lease)
             cmd.addArgs("--force-with-lease");
+        if (with_tag)
+            cmd.addArgs("--atomic");
         cmd.addArgs(remote, "%s:%s".format(current_branch.get, target));
+        if (with_tag)
+            cmd.addArgs("refs/tags/" ~ with_tag);
         cmd.execute.ensureOk(
             "Cannot push changes to %s branch".format(target), true);
+    }
+
+    // With a tag, push sends the branch and the tag together: when the remote
+    // refuses the tag, it takes neither.
+    unittest {
+        import std.conv: octal;
+        import std.file: setAttributes;
+        import unit_threaded.assertions;
+        import thepath.utils: createTempPath;
+
+        auto root = createTempPath;
+        scope(exit) root.remove();
+
+        auto remote_path = root.join("remote.git");
+        Process("git").withArgs("init", "--bare", remote_path.toString).execute.ensureOk(true);
+
+        auto src_path = root.join("source");
+        auto src = GitRepository.initialize(src_path);
+        src_path.join("f.txt").writeFile("v1");
+        src.add(src_path.join("f.txt"));
+        src.commit("initial");
+        src.remoteAdd("origin", remote_path.toString);
+        src.push();
+        immutable branch = src.getCurrBranch.get;
+        immutable initial = src.getCurrCommit;
+
+        src_path.join("f.txt").writeFile("v2");
+        src.add(src_path.join("f.txt"));
+        src.commit("Release 1.0");
+        src.setTag("1.0");
+
+        string remoteRef(in string refname) => Process("git")
+            .withArgs("--git-dir", remote_path.toString, "rev-parse", "--verify", "-q", refname)
+            .execute.output.strip;
+
+        // An `update` hook judges each ref on its own: without --atomic the
+        // branch would be taken while the tag is refused.
+        auto hook = remote_path.join("hooks", "update");
+        hook.writeFile(
+            "#!/bin/sh\n" ~
+            "case \"$1\" in refs/tags/*) exit 1;; esac\n");
+        setAttributes(hook.toString, octal!755);
+        src.push(with_tag: "1.0").shouldThrow;
+        remoteRef("refs/heads/" ~ branch).shouldEqual(initial);
+        remoteRef("refs/tags/1.0").shouldEqual("");
+
+        hook.remove();
+        src.push(with_tag: "1.0");
+        remoteRef("refs/heads/" ~ branch).shouldEqual(src.getCurrCommit);
+        remoteRef("refs/tags/1.0^{commit}").shouldEqual(src.getCurrCommit);
     }
 
     /// Test push: plain, non-ff rejection, and force_with_lease semantics
@@ -2077,4 +2166,29 @@ class GitRepository {
                 .ensureOk("Cannot get git status", true)
                 .output);
     }
+}
+
+// getRemoteUrl returns a remote given as a filesystem path, absolute or
+// relative to the repository, as a local URL; a remote URL is parsed as one.
+unittest {
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto repo = GitRepository.initialize(root.join("repo"));
+    repo.remoteAdd("origin", "/srv/git/assembly.git");
+    repo.remoteAdd("sibling", "../assembly.git");
+    repo.remoteAdd("forge", "https://example.test/org/assembly.git");
+
+    auto origin = repo.getRemoteUrl("origin");
+    origin.isLocal.shouldBeTrue;
+    origin.path.shouldEqual("/srv/git/assembly.git");
+
+    auto sibling = repo.getRemoteUrl("sibling");
+    sibling.isLocal.shouldBeTrue;
+    sibling.path.shouldEqual(repo.path.join("../assembly.git").toString);
+
+    repo.getRemoteUrl("forge").isLocal.shouldBeFalse;
 }

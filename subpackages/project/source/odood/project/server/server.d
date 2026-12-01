@@ -17,6 +17,7 @@ private import thepath: Path;
 private import theprocess: Process, isProcessRunning;
 
 private import odood.project: Project, ProjectServerSupervisor;
+private import odood.project.config: INIT_SCRIPT_DEPRECATED;
 private import odood.utils.odoo.serie: OdooSerie;
 private import odood.exception: OdoodException;
 private import odood.project.server.exception;
@@ -149,21 +150,20 @@ struct OdooServer {
         }
     }
 
-    /** Get environment variables to apply when running Odoo server.
+    /** Get environment variables to apply when running Odoo server:
+      * the project's env file, then `env`, then the config path, each
+      * overriding the previous one.
       *
       * Params:
       *     env = extra environment variables to apply.
       **/
     private const(string[string]) getServerEnv(in string[string] env=null) const {
-        string[string] res;
+        string[string] res = _project.odooEnv;
         if (env)
             foreach(k, v; env) res[k] = v;
 
         string odoo_rc_env_var = _project.odoo.serie > 10 ? "ODOO_RC" : "OPENERP_SERVER";
         res[odoo_rc_env_var] = getConfigPath.toString;
-
-        // TODO: Add ability to parse .env files and forward environment variables to Odoo process
-        //       This will allow to run Odoo in docker containers and locally in similar way.
         return res;
     }
 
@@ -186,9 +186,10 @@ struct OdooServer {
              * Otherwise the server would inherit HOME of the caller (usually
              * root), that server user has no write access to, breaking
              * everything that writes to home directory, for example Chrome,
-             * that is used to run tours.
+             * that is used to run tours. userLoginEnv sets USER and LOGNAME
+             * to the server user, as the system service does.
              */
-            runner.setUser(_project.odoo.server_user, userHomeDir: true);
+            runner.setUser(_project.odoo.server_user, userHomeDir: true, userLoginEnv: true);
 
         if (coverage.enable) {
             enforce!OdoodException(
@@ -316,6 +317,7 @@ struct OdooServer {
                 this.spawn(true);
                 break;
             case ProjectServerSupervisor.InitScript:
+                warningf(INIT_SCRIPT_DEPRECATED);
                 Process("/etc/init.d/odoo")
                     .withArgs("start")
                     .execute

@@ -8,20 +8,37 @@ private import std.array: empty, join, array;
 private import std.format: format;
 private import std.algorithm: map, filter, canFind;
 private import std.typecons: Nullable;
+private import core.sys.posix.unistd: geteuid;
 
 private import colored;
 private import darkcommand;
 private import thepath: Path;
 
-private import odood.lib.assembly: Assembly, AssemblySpecSource, SourceUpgradeResult, ASSEMBLY_VERSION_PATH, ASSEMBLY_REQUIREMENTS_LOCK, ASSEMBLY_ADDONS_MD_PATH, ASSEMBLY_ADDONS_CSV_PATH;
+private import odood.lib.assembly: Assembly, AssemblyPackaging, AssemblySpecSource, SourceUpgradeResult, ASSEMBLY_VERSION_PATH, ASSEMBLY_REQUIREMENTS_LOCK, ASSEMBLY_ADDONS_MD_PATH, ASSEMBLY_ADDONS_CSV_PATH;
 private import odood.lib.assembly.exception: OdoodAssemblyNothingToCommitException;
 private import odood.lib.addons.repository: renderChangelog;
 private import odood.project: Project;
+private import odood.project.assembly.project_assembly: REQUIREMENTS_LOCK_DEPRECATED;
 private import odood.utils.addons.addon: OdooAddon;
 private import odood.git: parseGitURL, GitURL;
 private import odood.cli.core: OdoodCommand, OdoodCLIException;
 private import odood.cli.utils: printLogRecordSimplified;
 
+
+/* The files sync and release generate are chosen in the `packaging` section
+ * of odood-assembly.yml, so that every tool writing the repository agrees on
+ * them; the flags choosing them for one run are deprecated. */
+private string deprecatedFlagHelp(in string key, in string help) =>
+    "Deprecated, removed in odood 0.8.0: set '%s: true' in odood-assembly.yml. %s"
+        .format(key, help);
+
+/// ditto
+private void warnDeprecatedFlag(in bool given, in string flag, in string key) {
+    if (given)
+        warningf(
+            "Option --%s is deprecated and will be removed in odood 0.8.0: " ~
+            "set '%s: true' in odood-assembly.yml instead.", flag, key);
+}
 
 /* Files sync generates itself; anything else dirty is not sync's to touch. */
 private string[] syncGeneratedPaths() {
@@ -107,11 +124,12 @@ class CommandAssemblyStatus: OdoodCommand {
         else {
             auto current = project.assembly.raw.currentVersion(include_remote: false);
             writefln(
-                "Assembly: %s\nVersion: %s\nAddons: %s\nSources: %s\n",
+                "Assembly: %s\nVersion: %s\nAddons: %s\nSources: %s\nSystem packages (deb): %s\n",
                 project.assembly.raw.path,
                 current.isNull ? "not released yet" : current.get.toString,
                 project.assembly.raw.spec.addons.length,
                 project.assembly.raw.spec.sources.length,
+                project.assembly.raw.system_packages.deb.length,
             );
         }
         return 0;
@@ -173,14 +191,19 @@ class CommandAssemblySync: AssemblyCommandBase {
         this.addFlag!(changelogPreview)("", "changelog-preview",
             "Write CHANGELOG.md with the pending changes under an "
             ~ "'## Unreleased' heading. No version is assigned; "
-            ~ "'odood assembly release --changelog' replaces the section.");
-        this.addFlag!(dockerfile)("", "dockerfile", "Generate Dockerfile for assembly.");
-        this.addFlag!(addonsListMd)("", "addons-list-md", "Generate ADDONS.md for assembly.");
-        this.addFlag!(addonsListCsv)("", "addons-list-csv", "Generate ADDONS.csv for assembly.");
+            ~ "a release replaces the section when 'packaging.changelog' is set.");
+        this.addFlag!(dockerfile)("", "dockerfile", deprecatedFlagHelp(
+            "packaging.dockerfile.generate", "Generate Dockerfile for assembly."));
+        this.addFlag!(addonsListMd)("", "addons-list-md", deprecatedFlagHelp(
+            "packaging.addons-list-md", "Generate ADDONS.md for assembly."));
+        this.addFlag!(addonsListCsv)("", "addons-list-csv", deprecatedFlagHelp(
+            "packaging.addons-list-csv", "Generate ADDONS.csv for assembly."));
         this.addFlag!(generateLock)("", "generate-lock",
-            "Generate requirements.lock.txt after syncing");
+            "Deprecated, removed in odood 0.8.0. "
+            ~ "Generate requirements.lock.txt after syncing.");
         this.addFlag!(withOdooRequirements)("", "with-odoo-requirements",
-            "Include Odoo's requirements.txt when generating lock file");
+            "Deprecated, removed in odood 0.8.0. "
+            ~ "Include Odoo's requirements.txt when generating the lock file.");
     }
 
     override int execute() {
@@ -193,21 +216,30 @@ class CommandAssemblySync: AssemblyCommandBase {
             ~ "'odood assembly release'. Drop --changelog and add a release "
             ~ "step after the sync.");
 
-        auto project = loadProject();
+        warnDeprecatedFlag(dockerfile, "dockerfile", "packaging.dockerfile.generate");
+        warnDeprecatedFlag(addonsListMd, "addons-list-md", "packaging.addons-list-md");
+        warnDeprecatedFlag(addonsListCsv, "addons-list-csv", "packaging.addons-list-csv");
 
-        project.assembly.sync(
-            generate_lock: generateLock,
-            with_odoo_requirements: withOdooRequirements);
+        auto project = loadProject();
+        auto assembly = project.assembly.raw;
+
+        /* The deprecated flags turn files on for this run only: in memory,
+         * not saved, as sync never saves the assembly definition. Set before
+         * syncing, so a Dockerfile for a flat assembly is refused first. */
+        AssemblyPackaging packaging = assembly.packaging;
+        packaging.dockerfile.generate |= dockerfile;
+        packaging.addons_list_md |= addonsListMd;
+        packaging.addons_list_csv |= addonsListCsv;
+        assembly.setPackaging(packaging);
+
+        project.assembly.sync();
+        if (generateLock) {
+            warningf("Option --generate-lock: %s", REQUIREMENTS_LOCK_DEPRECATED);
+            project.assembly.writeRequirementsLock(withOdooRequirements);
+        }
 
         if (changelogPreview)
-            project.assembly.raw.generateChangelogPreview;
-
-        if (dockerfile)
-            project.assembly.raw.generateDockerfile;
-
-        if (addonsListMd || addonsListCsv)
-            project.assembly.raw.generateAddonsList(
-                md: addonsListMd, csv: addonsListCsv);
+            assembly.generateChangelogPreview;
 
         // With --changelog-preview the changelog files are sync's own output.
         auto generated_paths = changelogPreview
@@ -216,10 +248,10 @@ class CommandAssemblySync: AssemblyCommandBase {
 
         if (commit || push || !pushTo.isNull) {
             enforce!OdoodCLIException(
-                project.assembly.raw.repo.getChangedFiles(path_filters: [":(exclude)dist"], staged: false).length == 0,
+                assembly.repo.getChangedFiles(path_filters: [":(exclude)dist"], staged: false).length == 0,
                 "Assembly Sync: There are unexpected changes in assembly. Please, handle it manually.");
             enforce!OdoodCLIException(
-                project.assembly.raw.repo.getChangedFiles(
+                assembly.repo.getChangedFiles(
                     path_filters: (generated_paths ~ "dist")
                         .map!(pth => ":(exclude)%s".format(pth)).array,
                     staged: true
@@ -227,12 +259,12 @@ class CommandAssemblySync: AssemblyCommandBase {
                 "Assembly Sync: There are unexpected staged changes in assembly. Please, handle it manually.");
 
             if (
-                project.assembly.raw.repo.getChangedFiles(
+                assembly.repo.getChangedFiles(
                     path_filters: generated_paths ~ "dist",
                     staged: true)
             ) {
                 infof("Assembly Sync: Committing assembly changes...");
-                project.assembly.raw.repo.commit(
+                assembly.repo.commit(
                     message: commitMessage.isNull ?
                         "[SYNC] Assembly synced" : commitMessage.get,
                     username: commitUser.isNull ? null : commitUser.get,
@@ -247,7 +279,7 @@ class CommandAssemblySync: AssemblyCommandBase {
         }
 
         if (push || !pushTo.isNull)
-            project.assembly.raw.push(
+            assembly.push(
                 branch_name: pushTo.isNull ? null : pushTo.get);
         return 0;
     }
@@ -275,16 +307,22 @@ class CommandAssemblyRelease: AssemblyCommandBase {
             "Exit with code 1 when no changes are detected since the last release.");
         this.addFlag!(push)("", "push", "Push the release commit and tag to origin.");
         this.addFlag!(dryRun)("n", "dry-run",
-            "Only show what would be released; do not write, commit, tag or push.");
-        this.addFlag!(changelog)("", "changelog",
-            "Generate CHANGELOG.md and CHANGELOG.latest.md for this release.");
-        this.addFlag!(versionFile)("", "version-file",
+            "Only show what would be released, with its changelog; "
+            ~ "do not write, commit, tag or push.");
+        this.addFlag!(changelog)("", "changelog", deprecatedFlagHelp(
+            "packaging.changelog",
+            "Generate CHANGELOG.md and CHANGELOG.latest.md for this release."));
+        this.addFlag!(versionFile)("", "version-file", deprecatedFlagHelp(
+            "packaging.version-file",
             "Create the VERSION file even if the assembly does not have one. "
-            ~ "An existing VERSION file is always updated.");
-        this.addFlag!(dockerfile)("", "dockerfile",
-            "Regenerate the Dockerfile so its version label matches this release.");
-        this.addFlag!(addonsListMd)("", "addons-list-md", "Generate ADDONS.md.");
-        this.addFlag!(addonsListCsv)("", "addons-list-csv", "Generate ADDONS.csv.");
+            ~ "An existing VERSION file is always updated."));
+        this.addFlag!(dockerfile)("", "dockerfile", deprecatedFlagHelp(
+            "packaging.dockerfile.generate",
+            "Regenerate the Dockerfile so its version label matches this release."));
+        this.addFlag!(addonsListMd)("", "addons-list-md", deprecatedFlagHelp(
+            "packaging.addons-list-md", "Generate ADDONS.md."));
+        this.addFlag!(addonsListCsv)("", "addons-list-csv", deprecatedFlagHelp(
+            "packaging.addons-list-csv", "Generate ADDONS.csv."));
         this.addOption!(baseRef)("", "base-ref",
             "Compare against this revision instead of the latest release tag.");
         this.addOption!(commitMessage)("", "commit-message",
@@ -300,6 +338,23 @@ class CommandAssemblyRelease: AssemblyCommandBase {
         auto assembly = project.assembly.raw;
         auto repo = assembly.repo;
         immutable serie_str = project.odoo.serie.toString;
+        warnDeprecatedFlag(changelog, "changelog", "packaging.changelog");
+        warnDeprecatedFlag(versionFile, "version-file", "packaging.version-file");
+        warnDeprecatedFlag(dockerfile, "dockerfile", "packaging.dockerfile.generate");
+        warnDeprecatedFlag(addonsListMd, "addons-list-md", "packaging.addons-list-md");
+        warnDeprecatedFlag(addonsListCsv, "addons-list-csv", "packaging.addons-list-csv");
+
+        /* The deprecated flags turn files on for this run only: in memory,
+         * not saved, as release never saves the assembly definition. Set
+         * first, so a Dockerfile for a flat assembly is refused before any
+         * work. */
+        AssemblyPackaging packaging = assembly.packaging;
+        packaging.changelog |= changelog;
+        packaging.version_file |= versionFile;
+        packaging.dockerfile.generate |= dockerfile;
+        packaging.addons_list_md |= addonsListMd;
+        packaging.addons_list_csv |= addonsListCsv;
+        assembly.setPackaging(packaging);
 
         auto current_branch = repo.getCurrBranch();
         immutable on_stable =
@@ -355,8 +410,7 @@ class CommandAssemblyRelease: AssemblyCommandBase {
             infof("Assembly Release: HEAD is already released as %s.",
                 head_tag.get);
             if (!dryRun && push) {
-                repo.push();
-                repo.pushTag(head_tag.get.toString);
+                repo.push(with_tag: head_tag.get.toString);
                 infof("Assembly Release: pushed branch and tag to origin.");
             }
             return 0;
@@ -380,21 +434,13 @@ class CommandAssemblyRelease: AssemblyCommandBase {
 
         if (dryRun) {
             infof("Assembly Release: would release version %s.", tag_name);
-            if (changelog) {
-                infof("Changelog preview:");
-                writeln(renderChangelog(result.get.addon_changes));
-            }
+            infof("Changelog preview:");
+            writeln(renderChangelog(result.get.addon_changes));
             return 0;
         }
 
         // Artifacts are committed before tagging, so the tag includes them.
-        if (changelog)
-            assembly.generateChangelog(result.get);
-        assembly.generateVersionFile(result.get.new_version, create: versionFile);
-        if (dockerfile)
-            assembly.generateDockerfile(tag_name);
-        if (addonsListMd || addonsListCsv)
-            assembly.generateAddonsList(md: addonsListMd, csv: addonsListCsv);
+        assembly.generateReleaseFiles(result.get);
 
         if (repo.getChangedFiles(
                 path_filters: releaseGeneratedPaths, staged: true).length > 0) {
@@ -410,8 +456,7 @@ class CommandAssemblyRelease: AssemblyCommandBase {
         infof("Assembly Release: created tag %s.", tag_name);
 
         if (push) {
-            repo.push();
-            repo.pushTag(tag_name);
+            repo.push(with_tag: tag_name);
             infof("Assembly Release: pushed branch and tag to origin.");
         }
         return 0;
@@ -451,22 +496,47 @@ class CommandAssemblyLink: AssemblyCommandBase {
 }
 
 
+class CommandAssemblyInstallSystemPackages: AssemblyCommandBase {
+    this() {
+        super("install-system-packages",
+            "Install the Debian packages the assembly needs " ~
+            "(system-packages.deb) that are missing. Must be run as root.");
+    }
+
+    override int execute() {
+        enforce!OdoodCLIException(
+            geteuid == 0,
+            "This command must be run as root!");
+        loadProject.assembly.raw.installSystemPackages();
+        return 0;
+    }
+}
+
+
 class CommandAssemblyPull: AssemblyCommandBase {
     bool link;
+    bool withOdooRequirements;
 
     this() {
         super("pull", "Pull updates for this assembly.");
         this.addFlag!(link)("", "link", "Relink addons in this assembly after pull");
+        this.addFlag!(withOdooRequirements)("", "with-odoo-requirements",
+            "Include Odoo's requirements.txt in the batch install of the relink. "
+            ~ "Requires --link.");
     }
 
     override int execute() {
+        enforce!OdoodCLIException(
+            link || !withOdooRequirements,
+            "Option --with-odoo-requirements requires --link!");
+
         auto project = loadProject();
         auto assembly = project.assembly;
 
         assembly.raw.pull;
 
         if (link)
-            assembly.link();
+            assembly.link(with_odoo_requirements: withOdooRequirements);
         return 0;
     }
 }
@@ -476,6 +546,8 @@ class CommandAssemblyUpgrade: AssemblyCommandBase {
     bool backup;
     bool skipErrors;
     bool start;
+    bool installSystemPackages;
+    bool withOdooRequirements;
 
     this() {
         super("upgrade", "Upgrade assembly (optionally do backup, pull changes, update addons).");
@@ -484,10 +556,20 @@ class CommandAssemblyUpgrade: AssemblyCommandBase {
             "Continue upgrade next databases if upgrade of db had error.");
         this.addFlag!(start)("", "start",
             "Start the server if upgrade completed successfully and server was not running before upgrade.");
+        this.addFlag!(installSystemPackages)("", "install-system-packages",
+            "Install the missing Debian packages the pulled assembly definition " ~
+            "lists (system-packages.deb), before relinking. Must be run as root.");
+        this.addFlag!(withOdooRequirements)("", "with-odoo-requirements",
+            "Include Odoo's requirements.txt in the batch install of the relink.");
     }
 
     override int execute() {
         import std.datetime.stopwatch;
+
+        // Before the backups and the pull, which would be wasted.
+        enforce!OdoodCLIException(
+            !installSystemPackages || geteuid == 0,
+            "Option --install-system-packages requires running as root!");
 
         auto project = loadProject();
         auto assembly = project.assembly;
@@ -499,7 +581,9 @@ class CommandAssemblyUpgrade: AssemblyCommandBase {
                 project.databases.backup(db);
 
         assembly.raw.pull;
-        assembly.link();
+        if (installSystemPackages)
+            assembly.raw.installSystemPackages();
+        assembly.link(with_odoo_requirements: withOdooRequirements);
 
         auto start_again = start;
         if (project.server.isRunning) {
@@ -714,8 +798,50 @@ class CommandAssemblyAddAddon: AssemblyCommandBase {
 }
 
 
+/* Saving shared by the commands that edit the assembly definition: stage it,
+ * and commit and push it on request. */
+abstract class AssemblyDefinitionCommandBase: AssemblyCommandBase {
+    bool commit;
+    Nullable!string commitMessage;
+    Nullable!string commitUser;
+    Nullable!string commitEmail;
+    bool push;
+    Nullable!string pushTo;
+
+    this(string command_name, string summary) {
+        super(command_name, summary);
+    }
+
+    /// Register the commit and push options. Called after the command's own
+    /// options, which help lists first.
+    protected void addSaveOptions() {
+        this.addFlag!(commit)("", "commit", "Commit the updated assembly definition.");
+        this.addOption!(commitMessage)("", "commit-message", "Commit message.");
+        this.addOption!(commitUser)("", "commit-user", "Name of user to use for commit.");
+        this.addOption!(commitEmail)("", "commit-email", "Email of user to use for commit.");
+        this.addFlag!(push)("", "push", "Push changes after committing.");
+        this.addOption!(pushTo)("", "push-to", "Name of branch to push changes to.");
+    }
+
+    /// Save and stage the assembly definition, then commit and push it as requested.
+    protected void saveDefinition(Assembly assembly, in string default_message) {
+        assembly.save();
+        assembly.repo.add(assembly.spec_path);
+
+        if (commit || push || !pushTo.isNull)
+            assembly.repo.commit(
+                message: commitMessage.isNull ? default_message : commitMessage.get,
+                username: commitUser.isNull ? null : commitUser.get,
+                useremail: commitEmail.isNull ? null : commitEmail.get);
+
+        if (push || !pushTo.isNull)
+            assembly.push(branch_name: pushTo.isNull ? null : pushTo.get);
+    }
+}
+
+
 /* Options shared by the commands that add or change a git source in the spec. */
-abstract class AssemblySourceCommandBase: AssemblyCommandBase {
+abstract class AssemblySourceCommandBase: AssemblyDefinitionCommandBase {
     Nullable!string url;
     Nullable!string github;
     Nullable!string oca;
@@ -723,12 +849,6 @@ abstract class AssemblySourceCommandBase: AssemblyCommandBase {
     Nullable!string name;
     Nullable!string gitRef;
     Nullable!string accessGroup;
-    bool commit;
-    Nullable!string commitMessage;
-    Nullable!string commitUser;
-    Nullable!string commitEmail;
-    bool push;
-    Nullable!string pushTo;
 
     this(string command_name, string summary) {
         super(command_name, summary);
@@ -744,12 +864,7 @@ abstract class AssemblySourceCommandBase: AssemblyCommandBase {
         this.addOption!(accessGroup)("", "access-group",
             "Credential group for a private https source: credentials are read " ~
             "from ODOOD_ASSEMBLY_<group>_CRED when ODOOD_ASSEMBLY_<name>_CRED is not set.");
-        this.addFlag!(commit)("", "commit", "Commit the updated spec.");
-        this.addOption!(commitMessage)("", "commit-message", "Commit message.");
-        this.addOption!(commitUser)("", "commit-user", "Name of user to use for commit.");
-        this.addOption!(commitEmail)("", "commit-email", "Email of user to use for commit.");
-        this.addFlag!(push)("", "push", "Push changes after committing.");
-        this.addOption!(pushTo)("", "push-to", "Name of branch to push changes to.");
+        addSaveOptions();
     }
 
     /// URL given by --url, --github, --oca or --crnd; null when none is.
@@ -763,21 +878,6 @@ abstract class AssemblySourceCommandBase: AssemblyCommandBase {
             given.length <= 1,
             "Only one of --url, --github, --oca, --crnd may be given.");
         return given.empty ? Nullable!string.init : Nullable!string(given[0]);
-    }
-
-    /// Save and stage the spec, then commit and push it as requested.
-    protected void saveSpec(Assembly assembly, in string default_message) {
-        assembly.save();
-        assembly.repo.add(assembly.spec_path);
-
-        if (commit || push || !pushTo.isNull)
-            assembly.repo.commit(
-                message: commitMessage.isNull ? default_message : commitMessage.get,
-                username: commitUser.isNull ? null : commitUser.get,
-                useremail: commitEmail.isNull ? null : commitEmail.get);
-
-        if (push || !pushTo.isNull)
-            assembly.push(branch_name: pushTo.isNull ? null : pushTo.get);
     }
 
     /// Add a new source built from the options.
@@ -818,8 +918,8 @@ class CommandAssemblyAddSource: AssemblySourceCommandBase {
             return 0;
         }
 
+        saveDefinition(assembly, "[ASSEMBLY] Add source: %s".format(git_url.get));
         infof("Added source %s to assembly spec.", git_url.get);
-        saveSpec(assembly, "[ASSEMBLY] Add source: %s".format(git_url.get));
         return 0;
     }
 }
@@ -872,8 +972,8 @@ class CommandAssemblyUpdateSource: AssemblySourceCommandBase {
                 ("Assembly has no source named '%s'; give its URL " ~
                  "(--url, --github, --oca, --crnd) to add it.").format(name.get));
             addNewSource(assembly, url_given.get);
+            saveDefinition(assembly, "[ASSEMBLY] Add source: %s".format(url_given.get));
             infof("Added source %s to assembly spec.", url_given.get);
-            saveSpec(assembly, "[ASSEMBLY] Add source: %s".format(url_given.get));
             return 0;
         }
 
@@ -903,8 +1003,102 @@ class CommandAssemblyUpdateSource: AssemblySourceCommandBase {
         }
 
         assembly.replaceSource(current.get, updated);
+        saveDefinition(assembly, "[ASSEMBLY] Update source: %s".format(label));
         infof("Updated source %s in assembly spec.", label);
-        saveSpec(assembly, "[ASSEMBLY] Update source: %s".format(label));
+        return 0;
+    }
+}
+
+
+/* The Dockerfile installs the packages, but only sync and release regenerate
+ * it from the assembly definition. */
+private void hintDockerfileUpdate(Assembly assembly) {
+    if (assembly.packaging.dockerfile.generate)
+        infof("Run 'odood assembly sync' to update the Dockerfile.");
+    else if (assembly.path.join("Dockerfile").exists)
+        infof("Set 'packaging.dockerfile.generate: true' in odood-assembly.yml " ~
+            "and run 'odood assembly sync' to update the Dockerfile.");
+}
+
+
+class CommandAssemblyAddSystemPackage: AssemblyDefinitionCommandBase {
+    string[] packages;
+
+    this() {
+        super("add-system-package",
+            "Add Debian package(s) the assembly needs to the assembly definition (system-packages.deb).");
+        this.addArgument!(packages)("package", "Name(s) of Debian package(s) to add.")
+            .defaultValue([]);
+        addSaveOptions();
+    }
+
+    override int execute() {
+        enforce!OdoodCLIException(
+            packages.length > 0,
+            "At least one package name must be specified.");
+        auto assembly = loadProject().assembly.raw;
+
+        string[] added;
+        foreach(name; packages) {
+            if (assembly.system_packages.deb.canFind(name)) {
+                warningf("Package '%s' is already listed in system-packages; skipping.", name);
+                continue;
+            }
+            assembly.addSystemPackageDeb(name);
+            added ~= name;
+        }
+
+        if (added.empty) {
+            warningf("No new packages to add to system-packages.");
+            return 0;
+        }
+
+        saveDefinition(assembly, "[ASSEMBLY] Add system package(s): %s".format(added.join(", ")));
+        infof("Added system package(s): %s", added.join(", "));
+        hintDockerfileUpdate(assembly);
+        return 0;
+    }
+}
+
+
+class CommandAssemblyRemoveSystemPackage: AssemblyDefinitionCommandBase {
+    string[] packages;
+
+    this() {
+        super("remove-system-package",
+            "Remove Debian package(s) from the assembly definition (system-packages.deb).");
+        this.description(
+            "Servers that already have the package keep it: removing it from " ~
+            "the assembly definition does not uninstall it.");
+        this.addArgument!(packages)("package", "Name(s) of Debian package(s) to remove.")
+            .defaultValue([]);
+        addSaveOptions();
+    }
+
+    override int execute() {
+        enforce!OdoodCLIException(
+            packages.length > 0,
+            "At least one package name must be specified.");
+        auto assembly = loadProject().assembly.raw;
+
+        string[] removed;
+        foreach(name; packages) {
+            if (!assembly.system_packages.deb.canFind(name)) {
+                warningf("Package '%s' is not listed in system-packages; skipping.", name);
+                continue;
+            }
+            assembly.removeSystemPackageDeb(name);
+            removed ~= name;
+        }
+
+        if (removed.empty) {
+            warningf("No packages to remove from system-packages.");
+            return 0;
+        }
+
+        saveDefinition(assembly, "[ASSEMBLY] Remove system package(s): %s".format(removed.join(", ")));
+        infof("Removed system package(s): %s", removed.join(", "));
+        hintDockerfileUpdate(assembly);
         return 0;
     }
 }
@@ -925,11 +1119,14 @@ class CommandAssembly: OdoodCommand {
         this.add(new CommandAssemblySync());
         this.add(new CommandAssemblyRelease());
         this.add(new CommandAssemblyLink());
+        this.add(new CommandAssemblyInstallSystemPackages());
         this.add(new CommandAssemblyPull());
         this.add(new CommandAssemblyUpgrade());
         this.add(new CommandAssemblyUpgradeSources());
         this.add(new CommandAssemblyAddAddon());
         this.add(new CommandAssemblyAddSource());
         this.add(new CommandAssemblyUpdateSource());
+        this.add(new CommandAssemblyAddSystemPackage());
+        this.add(new CommandAssemblyRemoveSystemPackage());
     }
 }

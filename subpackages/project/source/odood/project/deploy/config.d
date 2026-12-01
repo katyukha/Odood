@@ -93,6 +93,7 @@ struct DeployConfigOdoo {
     Path server_systemd_service_path = Path(
         "/", "etc", "systemd", "system", "odoo.service");
 
+    /// Pidfile of the init script, which writes it as root.
     Path pidfile = Path("/", "var", "run", "odoo.pid");
 
     bool log_to_stderr = false;
@@ -279,6 +280,12 @@ struct DeployConfig {
         return odoo_config;
     }
 
+    /** Home directory of the server user, and the only place besides the
+      * data and log directories that Odoo can write to. The project root
+      * itself belongs to root.
+      **/
+    Path server_user_home() const => this.deploy_path.join("home");
+
     /** Prepare Odood project for deployment
       **/
     auto prepareOdoodProject() const {
@@ -289,7 +296,12 @@ struct DeployConfig {
         project_odoo.server_supervisor = this.odoo.server_supervisor;
         project_odoo.server_systemd_service_path = this.odoo.server_systemd_service_path;
         project_odoo.server_init_script_path = this.odoo.server_init_script_path;
-        project_odoo.pidfile = this.odoo.pidfile;
+        /* Only the init script writes the pidfile as root. Otherwise Odoo
+         * writes it as the server user, who can write to its home only. */
+        project_odoo.pidfile =
+            this.odoo.server_supervisor == ProjectServerSupervisor.InitScript
+                ? this.odoo.pidfile
+                : this.server_user_home.join("odoo.pid");
         if (this.odoo.log_to_stderr)
             project_odoo.logfile.nullify;
 
@@ -305,4 +317,21 @@ struct DeployConfig {
             project_directories,
             project_odoo);
     }
+}
+
+
+// The pidfile goes where its writer can write: /var/run for the init script
+// (root), the server user's home otherwise.
+unittest {
+    import unit_threaded.assertions;
+
+    DeployConfig config;
+    config.deploy_path = Path("/opt/odoo");
+    config.odoo.serie = OdooSerie("18.0");
+
+    config.odoo.server_supervisor = ProjectServerSupervisor.Odood;
+    config.prepareOdoodProject().odoo.pidfile.shouldEqual(Path("/opt/odoo/home/odoo.pid"));
+
+    config.odoo.server_supervisor = ProjectServerSupervisor.InitScript;
+    config.prepareOdoodProject().odoo.pidfile.shouldEqual(Path("/var/run/odoo.pid"));
 }

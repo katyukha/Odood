@@ -20,11 +20,14 @@ private import versioned: Version, VersionPart;
 
 private import odood.lib.assembly.exception:
     OdoodAssemblyException,
+    OdoodAssemblyInvalidSpecException,
     OdoodAssemblyNothingToCommitException;
 private import odood.lib.assembly.spec;
+private import odood.lib.assembly.definition: enforceDockerfileLayout;
+private import odood.lib.assembly.unknown_keys: warnUnknownKeys;
 private import odood.lib.assembly.source_provider: AssemblySourceProviderInterface;
 private import odood.lib.assembly.source_env: resolveSourceGitEnv;
-private import odood.git: GitURL, gitClone, GitRepository, GIT_REF_WORKTREE, isGitRepo, gitListRemoteTags;
+private import odood.git: GitURL, gitClone, GitRepository, GitRemote, GIT_REF_WORKTREE, isGitRepo;
 private import odood.utils.odoo.serie: OdooSerie;
 private import odood.utils.odoo.std_version: OdooStdVersion;
 private import odood.utils.addons.addon;
@@ -32,8 +35,12 @@ private import odood.utils.addons.addon_list:
     addonListRows, renderMarkdownTable, renderCsv;
 private import odood.lib.addons.repository: AddonRepository, PrepareReleaseResult;
 private import odood.lib.addons.changes: AddonRepositoryChanges;
+private import odood.lib.deb: debMissingPackages, debInstallPackages;
 
 public import odood.lib.assembly.spec: AssemblySpec, AssemblySpecSource, AssemblySpecAddon;
+public import odood.lib.assembly.definition: AssemblyDefinition;
+public import odood.lib.assembly.system_packages: AssemblySystemPackages;
+public import odood.lib.assembly.packaging: AssemblyPackaging, AssemblyDockerfileSettings;
 
 /// Result of upgrading a single assembly source ref
 struct SourceUpgradeResult {
@@ -55,41 +62,46 @@ package(odood) immutable ASSEMBLY_ADDONS_CSV_PATH = Path("ADDONS.csv");
 
 
 class Assembly {
-    private AssemblySpec _spec;
+    private AssemblyDefinition _definition;  // what the assembly is: all sections of odood-assembly.yml
     private Path _path;  // assembly root directory
     private OdooSerie _serie;      // target Odoo serie
     private AssemblySourceProviderInterface _source_provider;  // materializes sources/addons
     private AddonRepository _repo = null;
     private const string[string] _git_env;  // applied to git operations on the assembly repo
 
-    /** Params:
+    /** An assembly repository at `path`: the definition of the assembly,
+      * plus what is needed to work on a copy of it.
+      *
+      * Params:
       *     git_env = additional environment variables for every git operation
       *         on the assembly's own repository (credentials, commit identity),
       *         as GitRepository takes them. Sources use their own credentials.
       **/
-    this(in Path path, AssemblySpec spec, in OdooSerie serie,
+    this(in Path path, AssemblyDefinition definition, in OdooSerie serie,
             AssemblySourceProviderInterface source_provider,
             in string[string] git_env=null) {
         _serie = serie;
         _source_provider = source_provider;
-        _spec = spec;
+        _definition = definition;
         _path = path;
         _git_env = git_env.dup;
     }
 
-    /// ditto
+    /// ditto, from a loaded `odood-assembly.yml`.
     this(in Path path, in Node yaml_data, in OdooSerie serie,
             AssemblySourceProviderInterface source_provider,
             in string[string] git_env=null) {
-        _serie = serie;
-        _source_provider = source_provider;
-        _path = path;
-        _spec = AssemblySpec(yaml_data);
-        _git_env = git_env.dup;
+        this(path, readDefinition(yaml_data), serie, source_provider, git_env);
     }
 
-    /// Spec for this assembly
-    @property spec() const => _spec;
+    /// Spec for this assembly: what it contains (`spec`)
+    @property spec() const => _definition.spec;
+
+    /// System packages any host running the assembly needs (`system-packages`)
+    @property system_packages() const => _definition.system_packages;
+
+    /// What odood produces from the assembly (`packaging`)
+    @property packaging() const => _definition.packaging;
 
     /// Path where configuration is located
     @property path() const => _path;
@@ -102,7 +114,7 @@ class Assembly {
 
     /// Dist path (where assembly addons located)
     @property dist_dir() const {
-        final switch(_spec.layout) {
+        final switch(_definition.spec.layout) {
             case AssemblyLayout.STANDARD:
                 return _path.join("dist");
             case AssemblyLayout.FLAT:
@@ -136,6 +148,22 @@ class Assembly {
         _repo = new AddonRepository(GitRepository.initialize(_path, _git_env));
     }
 
+    /* Read a loaded odood-assembly.yml to work with, warning about the keys
+     * this odood does not know. */
+    private static AssemblyDefinition readDefinition(in Node root) {
+        auto definition = AssemblyDefinition(root);
+        warnUnknownKeys(AssemblyDefinition.unknownKeys(root));
+        auto deprecated_keys = AssemblyDefinition.deprecatedKeys(root);
+        if (deprecated_keys.length > 0)
+            warningf(
+                "Assembly: Keys in a deprecated place in the assembly definition " ~
+                "(odood-assembly.yml), read until odood 0.8.0: %s. Move them to " ~
+                "the top level, or run a command that edits the file " ~
+                "(e.g. 'odood assembly add-system-package'), which moves them.",
+                deprecated_keys.join(", "));
+        return definition;
+    }
+
     /** Try to load asembly spec from specified location
       **/
     static Assembly maybeLoad(in Path path, in OdooSerie serie,
@@ -152,7 +180,7 @@ class Assembly {
         return null;
     }
 
-    /** Load assembly spec from specified path
+    /** Load the assembly at `path`: its definition and repository
       **/
     static Assembly load(in Path path, in OdooSerie serie,
             AssemblySourceProviderInterface source_provider,
@@ -160,28 +188,45 @@ class Assembly {
         auto assembly = maybeLoad(path, serie, source_provider, git_env);
         enforce!OdoodAssemblyException(
             assembly !is null,
-            "Cannot find and load Odood Assembly config at %s!".format(path));
+            "Cannot find and load the assembly definition (odood-assembly.yml) at %s!".format(path));
         return assembly;
     }
 
     /** Generate YAML configuration for this  assembly
       **/
     auto toYAML() const {
-        return _spec.toYAML;
+        return _definition.toYAML;
     }
 
-    /** Save any changes to assembly spec
+    /** Save the assembly definition (`odood-assembly.yml`).
+      *
+      * Throws: `OdoodAssemblyException` when the file it would overwrite has
+      * keys this odood does not know (a typo, or keys from a newer odood):
+      * saving writes only known keys, so it would drop them.
       **/
     void save() const {
+        if (spec_path.exists) {
+            auto existing = dyaml.Loader.fromFile(spec_path.toString).load();
+            // Refuses a file this odood cannot read, a newer format included.
+            cast(void) AssemblyDefinition(existing);
+            auto unknown = AssemblyDefinition.unknownKeys(existing);
+            enforce!OdoodAssemblyException(
+                unknown.length == 0,
+                ("Cannot save the assembly definition (odood-assembly.yml) at %s: " ~
+                 "it has keys this odood does not know, which saving would " ~
+                 "drop: %s. Fix or remove them, or upgrade odood if a newer " ~
+                 "one wrote them.").format(_path, unknown.join(", ")));
+        }
+
         auto dumper = dyaml.dumper.dumper();
         dumper.defaultCollectionStyle = dyaml.style.CollectionStyle.block;
 
         auto out_file = spec_path.openFile("w");
         scope (exit) out_file.close();
 
-        infof("Saving Odood Assembly config at %s ...", _path);
+        infof("Saving the assembly definition at %s ...", _path);
         dumper.dump(out_file.lockingTextWriter, toYAML);
-        infof("Odood Assembly config saved at %s", _path);
+        infof("Assembly definition saved at %s", _path);
     }
 
     /** Initialize new assembly
@@ -190,7 +235,7 @@ class Assembly {
             AssemblySourceProviderInterface source_provider,
             in string[string] git_env=null) {
         infof("Initializing Odood Assembly at %s ...", path);
-        Assembly assembly = new Assembly(path, AssemblySpec.init, serie, source_provider, git_env);
+        Assembly assembly = new Assembly(path, AssemblyDefinition.init, serie, source_provider, git_env);
         assembly.save();
 
         infof("Initializing git repository for Odood Assembly at %s ...", path);
@@ -217,7 +262,8 @@ class Assembly {
         );
         enforce!OdoodAssemblyException(
             repo.path.join("odood-assembly.yml").exists,
-            "Cannot find assembly config in this repo (%s)".format(git_url.toString));
+            "Cannot find the assembly definition (odood-assembly.yml) in this repo (%s)".format(
+                git_url.toString));
         return load(repo.path, serie, source_provider, git_env);
     }
 
@@ -265,7 +311,7 @@ class Assembly {
         infof("Assembly: Syncing addons...");
         const auto sourceScanRes = scanSources();
         string[] missing_addon_names = [];
-        foreach(addon; _spec.addons) {
+        foreach(addon; _definition.spec.addons) {
             infof("Assembly: Syncing addon %s ...", addon);
             if (addon.from_odoo_apps) {
                 auto addon_path = _source_provider.resolveExternalAddon(addon, serie);
@@ -349,6 +395,22 @@ class Assembly {
             missing_dependencies.empty,
             "Cannot find following dependencies:\n%s".format(
                 missing_dependencies.join("\n")));
+    }
+
+    /** Install the Debian packages from `system-packages.deb` that this host
+      * lacks. Needs root; does nothing when none are missing.
+      **/
+    void installSystemPackages() const {
+        auto missing = debMissingPackages(system_packages.deb);
+        enforce!OdoodAssemblyException(
+            !missing.isNull,
+            "Cannot install the assembly's Debian packages: this host has no dpkg.");
+        if (missing.get.empty) {
+            infof("Assembly: All system packages are installed.");
+            return;
+        }
+        infof("Assembly: Installing system packages: %s", missing.get.join(", "));
+        debInstallPackages(missing.get);
     }
 
     /** Version of the most recent release.
@@ -616,6 +678,12 @@ class Assembly {
                   "no changelog preview to generate.");
             return false;
         }
+        if (!packaging.changelog)
+            warningf(
+                "Assembly: Only a release that writes the changelog replaces " ~
+                "the '## Unreleased' section of the preview. Set " ~
+                "'packaging.changelog: true' in odood-assembly.yml, or the " ~
+                "section stays in CHANGELOG.md after the release.");
         repo.generateChangelog(result.get, heading: "Unreleased");
         return true;
     }
@@ -654,18 +722,33 @@ class Assembly {
         }
     }
 
-    /** Generate or update the Dockerfile.
+    /** Generate or update the Dockerfile, and a default `.dockerignore`,
+      * from the assembly definition.
       *
       * Params:
       *     assembly_version = version for the image label; empty for none.
+      *
+      * Throws: `OdoodAssemblyException` for a flat assembly: its addons are in
+      * the repository root, which the Dockerfile does not copy.
       **/
     void generateDockerfile(in string assembly_version) {
+        enforce!OdoodAssemblyException(
+            spec.layout != AssemblyLayout.FLAT,
+            "Cannot generate a Dockerfile for a flat assembly: its addons are " ~
+            "in the repository root, which the Dockerfile does not copy. " ~
+            "Use 'layout: standard'.");
         infof("Assembly: Preparing Dockerfile...");
         auto assembly = this;
         // TODO: move to template, after darktemple will be ready for this
         auto handle_requirements_txt = path.join("requirements.txt").exists;
         auto handle_requirements_lock_txt = path.join(ASSEMBLY_REQUIREMENTS_LOCK).exists;
-        auto assembly_source_url = repo.hasRemoteUrl("origin") ? repo.getRemoteUrl().toString : "";
+        // A local origin says nothing to a reader of the image: no label.
+        string assembly_source_url;
+        if (repo.hasRemoteUrl("origin")) {
+            auto origin = repo.getRemoteUrl();
+            if (!origin.isLocal)
+                assembly_source_url = origin.toString;
+        }
         if (path.join("Dockerfile").exists) {
             /* The rendered template is inserted verbatim via the callback
              * overload: the replacement-format overload would read '$&',
@@ -689,8 +772,7 @@ class Assembly {
             path.join(".dockerignore").writeFile(renderFile!("templates/assembly/dockerignore.tmpl"));
             repo.add(path.join(".dockerignore"));
             infof("Assembly: Default .dockerignore generated!");
-        } else if (spec.layout == AssemblyLayout.STANDARD
-                && path.join(".dockerignore").readFileText
+        } else if (path.join(".dockerignore").readFileText
                     .splitLines
                     .map!(l => l.strip)
                     .canFind("/odood-assembly.yml", "odood-assembly.yml")) {
@@ -703,18 +785,45 @@ class Assembly {
         }
     }
 
-    /// ditto
+    /// ditto, labelled with the latest release, if any.
     void generateDockerfile() {
-        // Label the image with the latest release, if any.
         auto current = currentVersion;
         generateDockerfile(current.isNull ? "" : current.get.toString);
     }
 
-    /** Fetch sources and assemble addons into `dist_dir`.
+    /** Write and stage the files `packaging` asks a release for:
+      * - `CHANGELOG.md` and `CHANGELOG.latest.md`;
+      * - `VERSION`, updated when it exists and created with `version-file`;
+      * - the Dockerfile (with `.dockerignore`), labelled with the new version;
+      * - `ADDONS.md` and `ADDONS.csv`.
       *
-      * Project-free packaging step: validates the spec, fetches sources, and
-      * populates the dist directory. Dependency validation against a live Odoo
-      * instance and requirements-lock generation live in `ProjectAssembly.sync`.
+      * Call it after `prepareRelease` and `validateRelease`. Committing,
+      * tagging and pushing are left to the caller.
+      *
+      * Throws: `OdoodAssemblyException`, before anything is written, as
+      * `generateChangelog(result)` does. An I/O error can still leave some
+      * of the files written and staged: a caller that commits after a
+      * failure restores its index first.
+      **/
+    void generateReleaseFiles(in PrepareReleaseResult result) {
+        // First: the changelog's base check must run before anything is written.
+        if (packaging.changelog)
+            generateChangelog(result);
+        generateVersionFile(result.new_version, create: packaging.version_file);
+        if (packaging.dockerfile.generate)
+            generateDockerfile(result.new_version.toString);
+        if (packaging.addons_list_md || packaging.addons_list_csv)
+            generateAddonsList(md: packaging.addons_list_md, csv: packaging.addons_list_csv);
+    }
+
+    /** Fetch sources, assemble addons into `dist_dir`, and write and stage
+      * the files `packaging` asks for: `ADDONS.md`, `ADDONS.csv`, and the
+      * Dockerfile labelled with the latest release. Committing is left to the
+      * caller.
+      *
+      * Project-free. Validating the addons' dependencies against the target
+      * Odoo instance is a separate step, run after this one
+      * (`validateAddonsDependencies`).
       **/
     void sync() {
         spec.validate;
@@ -722,13 +831,31 @@ class Assembly {
             // Fetch origin/serie branch if origin repo is configured
             repo.fetchOrigin(serie.toString());
         dist_dir.mkdir(true);  // ensure dist dir exists
-        _source_provider.ensureSources(_spec.sources, serie);
+        _source_provider.ensureSources(_definition.spec.sources, serie);
         syncAddons();
+        if (packaging.dockerfile.generate)
+            generateDockerfile();
+        if (packaging.addons_list_md || packaging.addons_list_csv)
+            generateAddonsList(md: packaging.addons_list_md, csv: packaging.addons_list_csv);
     }
 
+    /** Pull the assembly repo, and reload the assembly definition it brings.
+      *
+      * Throws: `OdoodAssemblyInvalidSpecException` when this odood cannot read
+      * the definition the pull brought. The repository is then already at the
+      * pulled commit, and the assembly keeps the definition it had.
+      **/
     void pull() {
         infof("Assembly Pull: Pulling changes for assembly.");
         infof("Assembly Pull: Completed: %s.", repo.pull.ensureOk);
+        try
+            _definition = readDefinition(dyaml.Loader.fromFile(spec_path.toString).load());
+        catch (OdoodAssemblyInvalidSpecException e)
+            throw new OdoodAssemblyInvalidSpecException(
+                ("The assembly at %s is pulled, but this odood cannot read the " ~
+                 "assembly definition the pull brought, so nothing was done " ~
+                 "after the pull: %s").format(_path, e.msg),
+                e);
     }
 
     void push(in string branch_name=null) {
@@ -743,48 +870,71 @@ class Assembly {
     void addSource(in GitURL git_url, in string name=null, in string git_ref=null,
             in string git_commit=null, in string access_group=null,
             in bool no_search=false) {
-        _spec.addSource(
+        _definition.spec.addSource(
             git_url: git_url, name: name, git_ref: git_ref, git_commit: git_commit,
             access_group: access_group, no_search: no_search);
     }
 
     /// Add addon to assembly
     void addAddon(in string name, in string source_name=null, in bool from_odoo_apps=false) {
-        _spec.addAddon(name: name, source_name: source_name,  from_odoo_apps: from_odoo_apps);
+        _definition.spec.addAddon(name: name, source_name: source_name,  from_odoo_apps: from_odoo_apps);
     }
 
     /// Remove an addon from assembly by name. No-op if absent.
     void removeAddon(in string name) {
-        _spec.removeAddon(name);
+        _definition.spec.removeAddon(name);
+    }
+
+    /// Add a Debian package to `system-packages.deb`. No-op if it is
+    /// listed; refuses a name that is not a valid Debian package name.
+    void addSystemPackageDeb(in string name) {
+        _definition.system_packages.addDeb(name);
+    }
+
+    /// Remove a Debian package from `system-packages.deb`. No-op if it is
+    /// not listed.
+    void removeSystemPackageDeb(in string name) {
+        _definition.system_packages.removeDeb(name);
+    }
+
+    /** Set the `packaging` section: the files `odood assembly sync` and
+      * `release` generate, and the options of the Dockerfile.
+      *
+      * Throws: `OdoodAssemblyInvalidSpecException` when it generates a
+      * Dockerfile for a flat assembly.
+      **/
+    void setPackaging(in AssemblyPackaging packaging) {
+        enforceDockerfileLayout(spec.layout, packaging.dockerfile.generate);
+        _definition.packaging = packaging;
     }
 
     /// Remove a source from assembly. Refuses if any addon references it.
     void removeSource(in string name) {
-        _spec.removeSource(name);
+        _definition.spec.removeSource(name);
     }
 
     /// ditto
     void removeSource(in AssemblySpecSource source) {
-        _spec.removeSource(source);
+        _definition.spec.removeSource(source);
     }
 
     /// ditto
     void removeSource(in GitURL git_url, in string name=null,
             in string git_ref=null, in string git_commit=null) {
-        _spec.removeSource(git_url, name, git_ref, git_commit);
+        _definition.spec.removeSource(git_url, name, git_ref, git_commit);
     }
 
     /// Replace the source named `name` in place (re-pin), keeping its access
     /// group and no-search flag; refuses a rename while addons reference it.
     void replaceSource(in string name, in GitURL git_url, in string new_name=null,
             in string git_ref=null, in string git_commit=null) {
-        _spec.replaceSource(name, git_url, new_name, git_ref, git_commit);
+        _definition.spec.replaceSource(name, git_url, new_name, git_ref, git_commit);
     }
 
     /// Replace `source` with `updated` in place; refuses a rename while addons
     /// reference it.
     void replaceSource(in AssemblySpecSource source, in AssemblySpecSource updated) {
-        _spec.replaceSource(source, updated);
+        _definition.spec.replaceSource(source, updated);
     }
 
     /** For each source, query the remote for tags matching the project's Odoo serie,
@@ -797,7 +947,7 @@ class Assembly {
         immutable serie = _serie;
         SourceUpgradeResult[] results;
 
-        foreach(ref source; _spec.sources) {
+        foreach(ref source; _definition.spec.sources) {
             immutable src_name = source.name.empty ? source.git_url.toString : source.name;
             immutable old_ref = source.git_ref;
 
@@ -807,9 +957,10 @@ class Assembly {
             }
 
             infof("Assembly: Checking %s for new version tags ...", src_name);
-            auto versions = gitListRemoteTags(
-                    source.git_url.toString,
-                    resolveSourceGitEnv(source))
+            // By GitURL, not its string form: that drops the ssh user, and
+            // only the URL form gets the CI rewrites that `sync` clones with.
+            auto versions = GitRemote(source.git_url, resolveSourceGitEnv(source))
+                .listTags
                 .map!(t => OdooStdVersion(t))
                 .filter!(v => v.isStandard && v.serie == serie)
                 .array;
@@ -1196,4 +1347,410 @@ unittest {
         root.join("clone"), OdooSerie("17.0"), provider,
         GitURL(assembly_path), identity("cloner"));
     commitNotes(cloned).should == "cloner";
+}
+
+
+// upgradeSourceRefs queries an ssh source as the user in its URL.
+unittest {
+    import std.process: environment;
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto source = GitRepository.initialize(root.join("source"));
+    source.path.join("file.txt").writeFile("content");
+    source.add(source.path.join("file.txt"));
+    source.commit("Initial commit");
+    foreach(tag; ["17.0.1.0.0", "17.0.1.2.0", "18.0.2.0.0"])
+        source.setTag(tag);
+
+    // An ssh that records whom it logs in as, and serves the source.
+    auto ssh_log = root.join("ssh.log");
+    auto ssh = root.join("fake-ssh");
+    ssh.writeFile("#!/bin/sh\nprintf '%%s\\n' \"$1\" > '%s'\nexec git upload-pack '%s'\n".format(
+        ssh_log, source.path));
+    string[string] preset = [
+        "GIT_SSH_COMMAND": "sh '%s'".format(ssh),
+        // Passes just the host and the command, without probing for options.
+        "GIT_SSH_VARIANT": "simple",
+    ];
+    auto saved = environment.toAA;
+    foreach(key, value; preset)
+        environment[key] = value;
+    scope(exit) foreach(key; preset.keys) {
+        if (auto old = key in saved)
+            environment[key] = *old;
+        else
+            environment.remove(key);
+    }
+
+    // The source of makeTestAssembly has no version ref, so it is skipped.
+    auto assembly = makeTestAssembly(root, []);
+    assembly.addSource(GitURL("git@example.test:org/repo.git"), git_ref: "17.0.1.0.0");
+
+    auto results = assembly.upgradeSourceRefs;
+    results.length.should == 1;
+    results[0].new_ref.should == "17.0.1.2.0";
+    ssh_log.readFileText.should == "git@example.test\n";
+}
+
+// The Dockerfile installs the assembly's Debian packages before its first COPY,
+// so docker reuses that layer while only the addons change; with no
+// packages there is no such layer.
+unittest {
+    import std.string: indexOf;
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto assembly = makeTestAssembly(root, []);
+    assembly.generateDockerfile("");
+    assembly.path.join("Dockerfile").readFileText.canFind("apt-get").shouldBeFalse;
+
+    assembly.spec_path.writeFile(
+        "spec:\n" ~
+        "  addons-list: []\n" ~
+        "system-packages:\n" ~
+        "  deb: [ghostscript, poppler-utils]\n");
+    assembly = Assembly.load(assembly.path, assembly.serie, new TestSourceProvider(root));
+    assembly.generateDockerfile("");
+
+    auto dockerfile = assembly.path.join("Dockerfile").readFileText;
+    dockerfile.canFind(
+        "--no-install-recommends \\\n" ~
+        "        ghostscript \\\n" ~
+        "        poppler-utils \\\n" ~
+        "    && rm -rf /var/lib/apt/lists/*\n").shouldBeTrue;
+    auto install = dockerfile.indexOf("apt-get install");
+    (install >= 0 && install < dockerfile.indexOf("\nCOPY ")).shouldBeTrue;
+}
+
+// The image is labelled with its version and source repository only when the
+// assembly has them (an empty "" is true in a template condition); a local
+// origin says nothing to a reader of the image, so it gives no source label.
+unittest {
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto assembly = makeTestAssembly(root, []);
+    assembly.generateDockerfile("");
+    assembly.path.join("Dockerfile").readFileText
+        .canFind("org.opencontainers.image").shouldBeFalse;
+
+    assembly.repo.remoteAdd("origin", root.join("remote.git").toString);
+    assembly.generateDockerfile("1.2.0");
+    auto dockerfile = assembly.path.join("Dockerfile").readFileText;
+    dockerfile.canFind("LABEL org.opencontainers.image.version=\"1.2.0\"\n").shouldBeTrue;
+    dockerfile.canFind("org.opencontainers.image.source").shouldBeFalse;
+
+    assembly.repo.gitCmd
+        .withArgs("remote", "set-url", "origin", "https://example.test/org/assembly.git")
+        .execute.ensureOk(true);
+    assembly.generateDockerfile("1.2.0");
+    assembly.path.join("Dockerfile").readFileText.canFind(
+        "LABEL org.opencontainers.image.source=" ~
+        "\"https://example.test/org/assembly").shouldBeTrue;
+}
+
+// save refuses to overwrite a file with keys this odood does not know, or in
+// a newer format, and leaves it as it is; once they are gone, it saves.
+unittest {
+    import unit_threaded.assertions;
+    import odood.lib.assembly.exception: OdoodAssemblyInvalidSpecException;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto assembly = makeTestAssembly(root, []);
+    immutable text = "spec:\n  addons-list: []\npackaging:\n  helm-chart: true\n";
+    assembly.spec_path.writeFile(text);
+    assembly = Assembly.load(assembly.path, assembly.serie, new TestSourceProvider(root));
+    assembly.addSystemPackageDeb("ghostscript");
+    assembly.save().shouldThrow!OdoodAssemblyException;
+    assembly.spec_path.readFileText.shouldEqual(text);
+
+    immutable newer = "meta:\n  format-version: 2\nspec:\n  addons-list: []\n";
+    assembly.spec_path.writeFile(newer);
+    assembly.save().shouldThrow!OdoodAssemblyInvalidSpecException;
+    assembly.spec_path.readFileText.shouldEqual(newer);
+
+    assembly.spec_path.writeFile("spec:\n  addons-list: []\n");
+    assembly.save();
+    Assembly.load(assembly.path, assembly.serie, new TestSourceProvider(root))
+        .system_packages.deb.should == ["ghostscript"];
+}
+
+// sync writes and stages the files packaging asks for and no others, and
+// labels the Dockerfile with the latest release.
+unittest {
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto assembly = makeTestAssembly(root, ["my_addon"]);
+    assembly.addAddon("my_addon");
+    assembly.save();
+    assembly.sync();
+    foreach(name; ["ADDONS.md", "ADDONS.csv", "Dockerfile"])
+        assembly.path.join(name).exists.shouldBeFalse;
+    assembly.repo.add(assembly.spec_path);
+    assembly.repo.add(assembly.dist_dir);
+    assembly.repo.commit("Add my_addon");
+    assembly.repo.setTag("17.0.1.2.0");
+
+    bool staged(in string name) => assembly.repo.getChangedFiles(
+        path_filters: [name], staged: true).length > 0;
+
+    AssemblyPackaging packaging;
+    packaging.addons_list_md = true;
+    packaging.dockerfile.generate = true;
+    assembly.setPackaging(packaging);
+    assembly.sync();
+    staged("ADDONS.md").shouldBeTrue;
+    staged("Dockerfile").shouldBeTrue;
+    assembly.path.join("ADDONS.csv").exists.shouldBeFalse;
+    auto dockerfile = assembly.path.join("Dockerfile").readFileText;
+    dockerfile.canFind(`LABEL org.opencontainers.image.version="17.0.1.2.0"`).shouldBeTrue;
+}
+
+// generateReleaseFiles writes and stages the files packaging asks a release
+// for and no others, and labels the Dockerfile with the new version; VERSION
+// is created only with version-file, and an existing one is always updated.
+unittest {
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    // The latest release differs from the new version, so the label shows
+    // which one the Dockerfile got.
+    auto assembly = makeTestAssembly(root, ["my_addon"]);
+    assembly.save();
+    assembly.repo.add(assembly.spec_path);
+    assembly.repo.commit("Initial commit");
+    assembly.repo.setTag("17.0.0.0.5");
+    assembly.addAddon("my_addon");
+    assembly.save();
+    assembly.sync();
+    assembly.repo.add(assembly.spec_path);
+    assembly.repo.add(assembly.dist_dir);
+    assembly.repo.commit("Add my_addon");
+    auto result = assembly.prepareRelease().get;
+    result.new_version.toString.should == "17.0.0.1.0";
+
+    bool staged(in string name) => assembly.repo.getChangedFiles(
+        path_filters: [name], staged: true).length > 0;
+
+    immutable all_files = [
+        "CHANGELOG.md", "CHANGELOG.latest.md", "VERSION", "Dockerfile",
+        "ADDONS.md", "ADDONS.csv"];
+    assembly.generateReleaseFiles(result);
+    foreach(name; all_files)
+        assembly.path.join(name).exists.shouldBeFalse;
+
+    AssemblyPackaging packaging;
+    packaging.changelog = true;
+    packaging.version_file = true;
+    packaging.dockerfile.generate = true;
+    assembly.setPackaging(packaging);
+    assembly.generateReleaseFiles(result);
+    foreach(name; ["CHANGELOG.md", "CHANGELOG.latest.md", "VERSION", "Dockerfile"])
+        staged(name).shouldBeTrue;
+    assembly.path.join("ADDONS.md").exists.shouldBeFalse;
+    assembly.version_path.readFileText.should == "17.0.0.1.0\n";
+    assembly.path.join("Dockerfile").readFileText
+        .canFind(`LABEL org.opencontainers.image.version="17.0.0.1.0"`).shouldBeTrue;
+
+    // An existing VERSION is updated without version-file.
+    assembly.setPackaging(AssemblyPackaging.init);
+    assembly.version_path.writeFile("17.0.0.0.5\n");
+    assembly.generateReleaseFiles(result);
+    assembly.version_path.readFileText.should == "17.0.0.1.0\n";
+}
+
+// generateReleaseFiles refuses a changelog from a base older than the latest
+// release before it writes anything: no file is left behind.
+unittest {
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto assembly = makeTestAssembly(root, ["my_addon"]);
+    assembly.save();
+    assembly.repo.add(assembly.spec_path);
+    assembly.repo.commit("Initial commit");
+    immutable initial = assembly.repo.getCurrCommit;
+    assembly.path.join("README.md").writeFile("Assembly\n");
+    assembly.repo.add(assembly.path.join("README.md"));
+    assembly.repo.commit("Add README");
+    assembly.repo.setTag("17.0.0.0.5");
+    assembly.addAddon("my_addon");
+    assembly.save();
+    assembly.sync();
+    assembly.repo.add(assembly.spec_path);
+    assembly.repo.add(assembly.dist_dir);
+    assembly.repo.commit("Add my_addon");
+
+    AssemblyPackaging packaging;
+    packaging.changelog = true;
+    packaging.version_file = true;
+    packaging.dockerfile.generate = true;
+    assembly.setPackaging(packaging);
+
+    auto stale = assembly.prepareRelease(base_rev: initial).get;
+    assembly.generateReleaseFiles(stale).shouldThrow!OdoodAssemblyException;
+    foreach(name; ["CHANGELOG.md", "CHANGELOG.latest.md", "VERSION", "Dockerfile"])
+        assembly.path.join(name).exists.shouldBeFalse;
+}
+
+// A Dockerfile is refused for a flat assembly, which it could not build an
+// image of, and nothing is written.
+unittest {
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto assembly = makeTestAssembly(root, []);
+    assembly.spec_path.writeFile("spec:\n  addons-list: []\n  layout: flat\n");
+    assembly = Assembly.load(assembly.path, assembly.serie, new TestSourceProvider(root));
+
+    assembly.generateDockerfile("17.0.1.0.0").shouldThrow!OdoodAssemblyException;
+    assembly.path.join("Dockerfile").exists.shouldBeFalse;
+    assembly.path.join(".dockerignore").exists.shouldBeFalse;
+}
+
+// A file with spec.system-packages, the deprecated place, loads with its
+// packages, and saving it moves them to the top level.
+unittest {
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto assembly = makeTestAssembly(root, []);
+    assembly.spec_path.writeFile(
+        "spec:\n  addons-list: []\n  system-packages:\n    deb: [poppler-utils]\n");
+    assembly = Assembly.load(assembly.path, assembly.serie, new TestSourceProvider(root));
+    assembly.system_packages.deb.should == ["poppler-utils"];
+    assembly.save();
+
+    auto text = assembly.spec_path.readFileText;
+    text.canFind("\nsystem-packages:").shouldBeTrue;
+    text.canFind("  system-packages:").shouldBeFalse;
+}
+
+// setPackaging replaces the section; a generated Dockerfile is refused for a
+// flat assembly.
+unittest {
+    import unit_threaded.assertions;
+    import odood.lib.assembly.exception: OdoodAssemblyInvalidSpecException;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto assembly = makeTestAssembly(root, []);
+    AssemblyPackaging packaging;
+    packaging.changelog = true;
+    packaging.dockerfile.generate = true;
+    assembly.setPackaging(packaging);
+    assembly.packaging.changelog.shouldBeTrue;
+    assembly.packaging.dockerfile.generate.shouldBeTrue;
+    assembly.setPackaging(AssemblyPackaging.init);
+    assembly.packaging.changelog.shouldBeFalse;
+
+    assembly.spec_path.writeFile("spec:\n  addons-list: []\n  layout: flat\n");
+    auto flat = Assembly.load(assembly.path, assembly.serie, new TestSourceProvider(root));
+    flat.setPackaging(packaging).shouldThrow!OdoodAssemblyInvalidSpecException;
+    packaging.dockerfile.generate = false;
+    flat.setPackaging(packaging);
+    flat.packaging.changelog.shouldBeTrue;
+}
+
+// The Dockerfile links with Odoo's requirements only when the assembly asks
+// for it (packaging.dockerfile.with-odoo-requirements).
+unittest {
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto assembly = makeTestAssembly(root, []);
+    assembly.generateDockerfile("");
+    auto dockerfile = assembly.path.join("Dockerfile").readFileText;
+    dockerfile.canFind("    odood assembly link && \\\n").shouldBeTrue;
+    dockerfile.canFind("--with-odoo-requirements").shouldBeFalse;
+
+    assembly.spec_path.writeFile(
+        "spec:\n" ~
+        "  addons-list: []\n" ~
+        "packaging:\n" ~
+        "  dockerfile:\n" ~
+        "    with-odoo-requirements: true\n");
+    assembly = Assembly.load(assembly.path, assembly.serie, new TestSourceProvider(root));
+    assembly.generateDockerfile("");
+    assembly.path.join("Dockerfile").readFileText
+        .canFind("    odood assembly link --with-odoo-requirements && \\\n").shouldBeTrue;
+}
+
+// pull reloads the assembly definition, so the steps after it (link,
+// installing system packages) work from what the pull brought.
+unittest {
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+    import theprocess: Process;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto assembly = makeTestAssembly(root, []);
+    assembly.save();
+    assembly.repo.add(assembly.spec_path);
+    assembly.repo.commit("Add source");
+    addTestOrigin(assembly, root);
+
+    // Another clone adds a package and pushes it.
+    auto other_path = root.join("other");
+    Process("git")
+        .withArgs("clone", "--branch", "17.0",
+            root.join("remote.git").toString, other_path.toString)
+        .execute.ensureOk(true);
+    auto other = Assembly.load(other_path, assembly.serie, new TestSourceProvider(root));
+    other.addSystemPackageDeb("ghostscript");
+    other.save();
+    other.repo.add(other.spec_path);
+    other.repo.commit("Add ghostscript");
+    other.repo.gitCmd.withArgs("push", "origin", "HEAD:17.0").execute.ensureOk(true);
+
+    assembly.pull();
+    assembly.system_packages.deb.should == ["ghostscript"];
+
+    // A definition this odood cannot read: the error says the pull is done,
+    // and the assembly keeps the definition it had.
+    other.spec_path.writeFile("meta:\n  format-version: 99\nspec:\n  addons-list: []\n");
+    other.repo.add(other.spec_path);
+    other.repo.commit("Newer format");
+    other.repo.gitCmd.withArgs("push", "origin", "HEAD:17.0").execute.ensureOk(true);
+
+    auto error = assembly.pull().shouldThrow!OdoodAssemblyInvalidSpecException;
+    error.msg.canFind("is pulled").shouldBeTrue;
+    error.msg.canFind("format version 99").shouldBeTrue;
+    assembly.system_packages.deb.should == ["ghostscript"];
 }

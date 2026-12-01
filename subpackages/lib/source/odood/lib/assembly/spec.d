@@ -11,18 +11,15 @@ private import std.digest.sha;
 private import dyaml: Node;
 
 private import odood.lib.assembly.exception: OdoodAssemblyException, OdoodAssemblyInvalidSpecException;
+private import odood.lib.assembly.unknown_keys: findUnknownKeys;
 private import odood.git.url: GitURL;
 private import odood.utils.odoo.serie: OdooSerie;
 
 
-/** This module provides utilities to work with assembly spec.
-  * Assembly spec is YAML file, that describes what addons have to be included in assembly
-  * and in what sources to search for addons.
-  *
-  * Assembly spec consists of following sections:
-  * - addons
-  * - git-sources
-  *
+/** The `spec` section of the assembly definition (`odood-assembly.yml`): what
+  * the assembly contains. It lists the addons to include, the sources to find
+  * them in, the addons the target provides already (`known-addons`), and where
+  * the synced addons are placed (`layout`).
   **/
 
 
@@ -38,6 +35,21 @@ enum AssemblyLayout {
 
 /// Default layout
 alias AssemblyDefaultLayout = AssemblyLayout.STANDARD;
+
+
+/* Keys of `spec` odood reads; others are reported as unknown. `git-sources`
+ * is an alias of `sources-list`, `branch` of a source's `ref`.
+ * `system-packages` is the deprecated place of the top-level section, which
+ * `AssemblyDefinition` reads. */
+private immutable string[] ASSEMBLY_SPEC_KEYS = [
+    "addons-list", "sources-list", "git-sources", "known-addons", "layout",
+    "system-packages",
+];
+private immutable string[] ASSEMBLY_ADDON_KEYS = ["name", "source", "odoo_apps"];
+private immutable string[] ASSEMBLY_SOURCE_KEYS = [
+    "url", "github", "oca", "crnd", "name", "ref", "branch", "commit",
+    "access-group", "no-search",
+];
 
 
 /** Representation of addon in assembly specification
@@ -228,20 +240,19 @@ struct AssemblySpec {
     this(in Node yaml_node) {
         enforce!OdoodAssemblyInvalidSpecException(
             yaml_node.containsKey("spec"),
-            "Invalid assembly spec: 'spec' key missing!");
+            "Invalid assembly definition: 'spec' key missing!");
         auto spec = yaml_node["spec"];
 
         enforce!OdoodAssemblyInvalidSpecException(
             spec.containsKey("addons-list"),
-            "Invalid assembly spec: 'spec.addons-list' key missing!");
+            "Invalid assembly definition: 'spec.addons-list' key missing!");
         foreach(node; spec["addons-list"].sequence)
             _addons ~= AssemblySpecAddon(node);
 
-        if (spec.containsKey("sources-list"))
-            foreach(node; spec["sources-list"].sequence)
-                _sources ~= AssemblySpecSource(node);
-        else if (spec.containsKey("git-sources"))
-            foreach(node; spec["git-sources"].sequence)
+        immutable sources_key = spec.containsKey("sources-list")
+            ? "sources-list" : "git-sources";
+        if (spec.containsKey(sources_key))
+            foreach(node; spec[sources_key].sequence)
                 _sources ~= AssemblySpecSource(node);
 
         if (spec.containsKey("known-addons"))
@@ -284,6 +295,33 @@ struct AssemblySpec {
     /// List of known addons, that supposed to be present on destination server.
     /// These addons will be ignored during dependency validation
     @property auto known_addons() const => _known_addons;
+
+    /* Keys of `spec` and of its addon and source entries that odood does not
+     * know, fully qualified: an addon by its name, a source by its name or
+     * else its URL, under the key the file uses for the sources
+     * (`spec.known-addon`, `spec.addons-list[my_addon].freeze`,
+     * `spec.sources-list[oca_web].access_group`). */
+    package(odood) static string[] unknownKeys(in Node spec) {
+        auto res = findUnknownKeys(spec, ASSEMBLY_SPEC_KEYS, "spec.");
+        foreach(node; spec["addons-list"].sequence)
+            if (node.nodeTypeString == "mapping")
+                res ~= findUnknownKeys(
+                    node, ASSEMBLY_ADDON_KEYS,
+                    "spec.addons-list[%s].".format(node["name"].as!string));
+
+        immutable sources_key = spec.containsKey("sources-list")
+            ? "sources-list" : "git-sources";
+        if (spec.containsKey(sources_key))
+            foreach(node; spec[sources_key].sequence) {
+                auto source = AssemblySpecSource(node);
+                res ~= findUnknownKeys(
+                    node, ASSEMBLY_SOURCE_KEYS,
+                    "spec.%s[%s].".format(
+                        sources_key,
+                        source.name.empty ? source.git_url.toString : source.name));
+            }
+        return res;
+    }
 
     // Checks for a source location entering the spec, whether added or replaced.
     private static void enforceSourceLocation(in GitURL git_url,
@@ -689,6 +727,46 @@ unittest {
             "ssh://git@gitlab.crnd.pro/crnd/repo",
             "https://github.com/owner/private",
         ];
+}
+
+// Unknown keys of spec and of its entries are named in full: an addon by its
+// name, a source by its name or else its URL, under the key the file uses for
+// the sources. Known keys, the aliases included, are not listed.
+unittest {
+    import dyaml;
+    import unit_threaded.assertions;
+
+    AssemblySpec.unknownKeys(Loader.fromString(
+        "addons-list:\n" ~
+        "  - generic_mixin\n" ~
+        "  - name: generic_tag\n" ~
+        "    freeze: true\n" ~
+        "known-addon: [sale]\n" ~
+        "layout: standard\n" ~
+        "git-sources:\n" ~
+        "  - oca: web\n" ~
+        "    name: oca_web\n" ~
+        "    access_group: oca\n" ~
+        "  - github: crnd-inc/generic-addons\n" ~
+        "    branch: '17.0'\n" ~
+        "    no_search: true\n").load()
+    ).should == [
+        "spec.known-addon",
+        "spec.addons-list[generic_tag].freeze",
+        "spec.git-sources[oca_web].access_group",
+        "spec.git-sources[https://github.com/crnd-inc/generic-addons].no_search",
+    ];
+}
+
+// Sources listed under the `git-sources` alias are read like `sources-list`.
+unittest {
+    import dyaml;
+    import unit_threaded.assertions;
+
+    auto spec = AssemblySpec(Loader.fromString(
+        "spec:\n  addons-list: []\n  git-sources:\n    - oca: web\n      name: oca_web\n").load());
+    spec.sources.length.shouldEqual(1);
+    spec.sources[0].name.shouldEqual("oca_web");
 }
 
 // removeAddon / removeSource / replaceSource and validate integrity checks.

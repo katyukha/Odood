@@ -1,7 +1,7 @@
 module odood.project.assembly.project_assembly;
 
-private import std.logger: infof;
-private import std.array: empty, array;
+private import std.logger: infof, warningf;
+private import std.array: empty, array, join;
 private import std.algorithm: map;
 
 private import thepath: Path;
@@ -11,9 +11,19 @@ private import odood.lib.assembly.source_provider_cached: AssemblySourceProvider
 private import odood.project: Project;
 private import odood.git: GitURL;
 private import odood.lib.python.venv: PyRequirements;
+private import odood.lib.deb: debMissingPackages;
 private import odood.project.addons.manager:
     DEFAULT_INSTALL_PY_REQUIREMENTS,
-    DEFAULT_INSTALL_MANIFEST_REQUIREMENTS;
+    DEFAULT_INSTALL_MANIFEST_REQUIREMENTS,
+    enforceOdooRequirementsBatched;
+
+/// Why the requirements lock is deprecated, and what to use instead.
+package(odood) enum REQUIREMENTS_LOCK_DEPRECATED =
+    "The requirements lock is deprecated and will be removed in odood 0.8.0: " ~
+    "it freezes the whole virtualenv it is generated in, including the path " ~
+    "of Odoo on that machine. Pin the versions you need in the assembly's " ~
+    "requirements.txt instead, and link with Odoo's requirements " ~
+    "(--with-odoo-requirements).";
 
 
 /** Project-bound assembly: wraps a project-free `Assembly` and adds the
@@ -22,8 +32,7 @@ private import odood.project.addons.manager:
   * validating addon dependencies against the project's system addons.
   *
   * Only the project-bound operations live here; the base (project-free) surface
-  * is reached explicitly via the `raw` accessor. Moves to `odood:project` when
-  * the subpackage split lands; the base `Assembly` stays in `odood:lib`.
+  * is reached explicitly via the `raw` accessor.
   **/
 class ProjectAssembly {
     private Assembly _assembly;
@@ -42,19 +51,23 @@ class ProjectAssembly {
 
     // Private shortcuts to the base members used by the operations below.
     private @property dist_dir() const => _assembly.dist_dir;
-    private @property spec() const => _assembly.spec;
     private @property repo() => _assembly.repo;
 
-    /** Fetch sources and assemble addons (base `sync`), validate dependencies
-      * against the project's Odoo instance, and optionally generate a
-      * requirements lock.
+    /** Fetch sources, assemble addons and write the files `packaging` asks
+      * for (base `sync`), and validate dependencies against the project's
+      * Odoo instance.
       **/
-    void sync(in bool generate_lock=false, in bool with_odoo_requirements=false) {
+    void sync() {
         _assembly.sync();
         validateAddonsDependencies();
+    }
 
+    /// ditto, and generate a requirements lock if `generate_lock` is set.
+    deprecated(REQUIREMENTS_LOCK_DEPRECATED)
+    void sync(in bool generate_lock, in bool with_odoo_requirements=false) {
+        sync();
         if (generate_lock)
-            generateRequirementsLock(with_odoo_requirements);
+            writeRequirementsLock(with_odoo_requirements);
     }
 
     /** Validate that every assembly addon's dependencies are satisfiable
@@ -81,15 +94,22 @@ class ProjectAssembly {
       *     py_requirements = collect/install from requirements.txt files
       *     manifest_requirements = collect/install from manifest python_dependencies
       *     individual_requirements = if set, install requirements per-addon
-      *         instead of batched (old behavior)
+      *         instead of batched
       *     with_odoo_requirements = if set, include Odoo's requirements.txt
-      *         in the batch install
+      *         in the batch install. Cannot be combined with
+      *         individual_requirements.
       **/
     void link(
             in bool py_requirements=DEFAULT_INSTALL_PY_REQUIREMENTS,
             in bool manifest_requirements=DEFAULT_INSTALL_MANIFEST_REQUIREMENTS,
             in bool individual_requirements=false,
             in bool with_odoo_requirements=false) const {
+        enforceOdooRequirementsBatched(individual_requirements, with_odoo_requirements);
+
+        // First, so the hint is printed even when a missing library makes
+        // the pip install below fail.
+        warnMissingSystemPackages();
+
         infof("Assembly Link: Cleanup old symlinks.");
 
         // Remove all links in custom addons that point to this assembly
@@ -101,6 +121,12 @@ class ProjectAssembly {
         auto lock_path = _assembly.path.join(ASSEMBLY_REQUIREMENTS_LOCK);
         if (lock_path.exists) {
             // Lock file present: install only from it, skip per-addon scanning
+            warningf("Assembly Link: %s: %s", ASSEMBLY_REQUIREMENTS_LOCK, REQUIREMENTS_LOCK_DEPRECATED);
+            if (with_odoo_requirements)
+                warningf(
+                    "Assembly Link: --with-odoo-requirements is ignored: " ~
+                    "requirements are installed from %s only.",
+                    ASSEMBLY_REQUIREMENTS_LOCK);
             infof("Assembly Link: Installing requirements from lock file '%s'", lock_path);
             _project.venv.installPyRequirements(lock_path);
 
@@ -162,6 +188,21 @@ class ProjectAssembly {
         infof("Assembly Link: Completed");
     }
 
+    /* Linking does not install them: it does not run as root, and running
+     * it as root would leave root-owned files in the project. On a host
+     * without dpkg the Debian names mean nothing, so there is no check. */
+    private void warnMissingSystemPackages() const {
+        auto missing = debMissingPackages(_assembly.system_packages.deb);
+        if (missing.isNull || missing.get.empty)
+            return;
+        warningf(
+            "Assembly Link: Debian packages this assembly needs are not " ~
+            "installed: %s. Install them with " ~
+            "'sudo odood assembly install-system-packages' or " ~
+            "'sudo apt-get install --no-install-recommends %s'.",
+            missing.get.join(", "), missing.get.join(" "));
+    }
+
     /** Generate requirements.lock.txt for this assembly.
       *
       * Scans all addons and the assembly root requirements.txt,
@@ -172,7 +213,14 @@ class ProjectAssembly {
       *     with_odoo_requirements = if set, include Odoo's requirements.txt
       *         in the resolved dependency set
       **/
+    deprecated(REQUIREMENTS_LOCK_DEPRECATED)
     void generateRequirementsLock(in bool with_odoo_requirements=false) {
+        writeRequirementsLock(with_odoo_requirements);
+    }
+
+    /* `generateRequirementsLock` without its deprecation, for the CLI's
+     * --generate-lock. */
+    package(odood) void writeRequirementsLock(in bool with_odoo_requirements) {
         PyRequirements reqs;
 
         if (_assembly.path.join("requirements.txt").exists)
@@ -197,6 +245,30 @@ class ProjectAssembly {
         lock_path.writeFile(freeze_result.output);
         repo.add(lock_path);
         infof("Assembly: Generated %s", ASSEMBLY_REQUIREMENTS_LOCK);
+
+        // The Dockerfile copies the lock only if it exists, and a sync writes
+        // the Dockerfile before the lock.
+        if (_assembly.packaging.dockerfile.generate)
+            _assembly.generateDockerfile();
+    }
+
+    // Linking refuses Odoo's requirements with per-addon installs, before it
+    // installs anything.
+    unittest {
+        import unit_threaded.assertions;
+        import thepath.utils: createTempPath;
+        import odood.utils.odoo.serie: OdooSerie;
+        import odood.exception: OdoodException;
+
+        auto root = createTempPath;
+        scope(exit) root.remove();
+
+        auto project = new Project(root, OdooSerie("18.0"));
+        project.initializeAssembly();
+        project.assembly.link(
+            individual_requirements: true,
+            with_odoo_requirements: true,
+        ).shouldThrow!OdoodException;
     }
 
     // --- factories: build the base Assembly with the project's serie/cache ---

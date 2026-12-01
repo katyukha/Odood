@@ -19,11 +19,11 @@ NAME=odoo
 DESC=odoo
 CONFIG="{{ project.odoo.configfile }}"
 LOGFILE="{{ project.odoo.logfile }}"
-PIDFILE="{{project.odoo.pidfile }}.pid"
+PIDFILE="{{ project.odoo.pidfile }}"
 USER="{{ project.odoo.server_user }}"
 export LOGNAME=$USER
 {% if !config.odoo.system_ca_bundle_path.isNull %}
-export REQUESTS_CA_BUNDLE={{ config.odoo.system_ca_bundle_path.get }}
+export REQUESTS_CA_BUNDLE="{{ config.odoo.system_ca_bundle_path.get }}"
 {% endif %}
 
 test -x $DAEMON || exit 0
@@ -44,31 +44,31 @@ function _status() {
 }
 
 
-case \"$1\" in
+case "$1" in
         start)
-                echo -n \"Starting $DESC: \"
+                echo -n "Starting $DESC: "
                 _start
-                echo \"ok\"
+                echo "ok"
                 ;;
         stop)
-                echo -n \"Stopping $DESC: \"
+                echo -n "Stopping $DESC: "
                 _stop
-                echo \"ok\"
+                echo "ok"
                 ;;
         restart|force-reload)
-                echo -n \"Restarting $DESC: \"
+                echo -n "Restarting $DESC: "
                 _stop
                 sleep 1
                 _start
-                echo \"ok\"
+                echo "ok"
                 ;;
         status)
-                echo -n \"Status of $DESC: \"
-                _status && echo \"running\" || echo \"stopped\"
+                echo -n "Status of $DESC: "
+                _status && echo "running" || echo "stopped"
                 ;;
         *)
                 N=/etc/init.d/$NAME
-                echo \"Usage: $N {start|stop|restart|force-reload|status}\" >&2
+                echo "Usage: $N {start|stop|restart|force-reload|status}" >&2
                 exit 1
                 ;;
 esac

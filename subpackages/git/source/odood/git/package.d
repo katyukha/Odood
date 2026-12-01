@@ -11,22 +11,45 @@ private import thepath: Path;
 private import odood.exception: OdoodException;
 private import theprocess: Process;
 
+private import odood.git.url: redactCredentials, credentialValues;
 public import odood.git.url: GitURL;
 public import odood.git.repository: GitRepository;
 public import odood.git.refs: GitTag, GitRef;
 public import odood.git.status: GitStatus;
 public import odood.git.remote: GitRemote;
 public import odood.git.pull: GitPullStatus, GitPullResult;
+public import odood.git.credential: gitCredentialEnv;
 
 immutable string GIT_REF_WORKTREE = "-working-tree-";
 
 
 /** Base runner for git CLI with locale pinned to C, so git's output and
   * error text is stable for parsing regardless of the user's locale.
-  * Caller-provided env applied on top (via withEnv) can still override it.
+  * `env` is applied on top, and can still override it. The password a
+  * `gitCredentialEnv` map carries is masked in every text the process
+  * renders.
   **/
-package(odood) auto gitProcess() {
-    return Process("git").withEnv("LC_ALL", "C");
+package(odood) Process gitProcess(in string[string] env = null) {
+    import odood.git.credential: GIT_CREDENTIAL_PASSWORD_ENV;
+
+    auto res = Process("git").withEnv("LC_ALL", "C").withEnv(env);
+    if (auto password = GIT_CREDENTIAL_PASSWORD_ENV in env)
+        res.setMasked(*password);
+    return res;
+}
+
+// The password of credentials passed through the env never shows in what a
+// git process renders.
+unittest {
+    import std.algorithm: canFind;
+    import unit_threaded.assertions;
+
+    immutable text = gitProcess(
+            gitCredentialEnv(GitURL("https://host.test/o/r"), "user", "TOKEN"))
+        .withArgs("ls-remote", "https://host.test/o/r")
+        .toString;
+    text.canFind("TOKEN").shouldBeFalse;
+    text.canFind("ODOOD_GIT_CREDENTIAL_PASSWORD").shouldBeTrue;
 }
 
 
@@ -56,15 +79,18 @@ GitRepository gitClone(
         "It seems that repo %s already clonned to %s!".format(repo, dest));
     infof("Clonning repository (branch=%s, single_branch=%s): %s", branch, single_branch, repo);
 
-    auto proc = gitProcess
-        .withEnv(env)
+    immutable clone_url = repo.applyCIRewrites.toUrl;
+    auto proc = gitProcess(env)
+        .withMasked(credentialValues(clone_url))
         .withArgs("clone");
     if (branch)
         proc.addArgs("-b", branch);
     if (single_branch)
         proc.addArgs("--single-branch");
-    proc.addArgs(repo.applyCIRewrites.toUrl, dest.toString);
-    proc.execute().ensureOk(true);
+    proc.addArgs(clone_url, dest.toString);
+    // An own message: it names the URL without its credentials.
+    proc.execute().ensureOk(
+        "Cannot clone %s to %s".format(redactCredentials(clone_url), dest), true);
     return new GitRepository(dest);
 }
 
@@ -118,6 +144,34 @@ unittest {
     git_root.join("some-test-dir").isGitRepo.shouldBeTrue();
     git_root.join("some-test-dir", "some-subdir").isGitRepo.shouldBeTrue();
 
+}
+
+
+// A failing git command does not put the credentials of its URL into the
+// exception message, which Odood logs; the message still names the remote.
+unittest {
+    import std.algorithm: canFind;
+    import unit_threaded.assertions;
+    import thepath.utils: createTempPath;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    // Nothing listens on the discard port, so git fails without a network.
+    immutable url = "https://user:TOKEN@127.0.0.1:9/o/r";
+
+    void checkMessage(in string msg) {
+        msg.canFind("TOKEN").shouldBeFalse;
+        msg.canFind("127.0.0.1:9/o/r").shouldBeTrue;
+    }
+
+    checkMessage(gitClone(GitURL(url), root.join("clone")).shouldThrow.msg);
+    checkMessage(GitRemote(GitURL(url)).listTags.shouldThrow.msg);
+    checkMessage(GitRemote(url).defaultBranch.shouldThrow.msg);
+
+    auto repo = GitRepository.initialize(root.join("repo"));
+    repo.remoteAdd("origin", GitURL(url));
+    checkMessage(repo.remoteAdd("origin", GitURL(url)).shouldThrow.msg);
 }
 
 

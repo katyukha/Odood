@@ -868,9 +868,13 @@ unittest {
   *
   * Params:
   *     heading_ = section heading; default `Release <version> (<date>)`.
+  *     sections_only = leave out the `# Changelog` title and the section
+  *         heading, for a text that already has a title of its own, such as
+  *         the message of a release commit or tag.
   **/
 string renderChangelog(
-        in AddonRepositoryChanges changes_, in string heading_ = null) {
+        in AddonRepositoryChanges changes_, in string heading_ = null,
+        in bool sections_only = false) {
     // Local aliases required: darktemple binds template arg names to template
     // vars, so the D variables must be named 'changes' and 'heading'.
     auto changes = changes_;
@@ -880,7 +884,24 @@ string renderChangelog(
         : heading_;
     return renderFile!(
         "templates/repository/changelog.md.tmpl",
-        changes, heading);
+        changes, heading, sections_only);
+}
+
+// sections_only gives the same sections without the title and the heading.
+unittest {
+    import std.algorithm: canFind, endsWith, startsWith;
+    import unit_threaded.assertions;
+
+    auto changes = new AddonRepositoryChanges(OdooStdVersion("17.0.1.1.0"));
+    changes.addons_removed ~= "old_addon";
+
+    immutable full = renderChangelog(changes);
+    full.startsWith("# Changelog\n\n## Release 17.0.1.1.0 (").shouldBeTrue;
+
+    immutable sections = renderChangelog(changes, sections_only: true);
+    sections.startsWith("### Removed addons\n").shouldBeTrue;
+    sections.canFind("- `old_addon`\n").shouldBeTrue;
+    full.endsWith(sections).shouldBeTrue;
 }
 
 unittest {

@@ -556,7 +556,8 @@ class CommandRepositoryPullAll: OdoodCommand {
         size_t total, updated, up_to_date;
         bool failed = false;
 
-        foreach(repo; project.repositories.list()) {
+        foreach(listed; project.repositories.list()) {
+            auto repo = project.repositories.withCredentials(listed);
             total++;
             auto repo_name = repo.path.relativeTo(project.directories.repositories).toString;
 
@@ -834,8 +835,7 @@ class CommandRepositoryRelease: OdoodCommand {
         infof("Created tag: %s", result.get.new_version);
 
         if (push) {
-            repo.push();
-            repo.pushTag(result.get.new_version.toString);
+            repo.push(with_tag: result.get.new_version.toString);
             infof("Pushed branch and tag to origin.");
         }
         return 0;
@@ -1106,8 +1106,7 @@ class CommandRepositoryHotfixRelease: HotfixBranchCommand {
         infof("Created tag: %s", result.get.new_version);
 
         if (push) {
-            repo.push();
-            repo.pushTag(result.get.new_version.toString);
+            repo.push(with_tag: result.get.new_version.toString);
             infof("Pushed branch and tag to origin.");
         }
         return 0;

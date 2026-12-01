@@ -1,13 +1,14 @@
 module odood.git.remote;
 
 private import std.typecons: Nullable, nullable;
+private import std.format: format;
 private import std.string: strip, splitLines, startsWith, endsWith, chompPrefix, indexOf;
 private static import std.process;
 
 private import theprocess: Process;
 
 private import odood.git: gitProcess;
-private import odood.git.url: GitURL;
+private import odood.git.url: GitURL, redactCredentials, credentialValues;
 private import odood.git.refs: GitRef;
 private import odood.git.repository: GitRepository;
 
@@ -23,12 +24,14 @@ private import odood.git.repository: GitRepository;
 struct GitRemote {
     private Process _base;   // preconfigured runner (env / workdir applied)
     private string _target;  // URL, local path, or remote name, as passed to git
+    private string _display; // `_target` without credentials, for messages
 
     @disable this();
 
     private this(Process base, string target) {
-        _base = base;
+        _base = base.withMasked(credentialValues(target));
         _target = target;
+        _display = redactCredentials(target);
     }
 
     /** Address the remote by URL. CI credential rewrites are applied
@@ -42,10 +45,7 @@ struct GitRemote {
       * (URL, local path, scp form, ...). No CI rewrites.
       **/
     this(in string target, in string[string] env = null) {
-        auto base = gitProcess;
-        if (env !is null && env.length > 0)
-            base = base.withEnv(env);
-        this(base, target);
+        this(gitProcess(env), target);
     }
 
     /** Address a repository's configured remote by name. Queries run
@@ -120,7 +120,7 @@ struct GitRemote {
             _base
                 .withArgs(["ls-remote", _target] ~ patterns)
                 .execute
-                .ensureOk(true)
+                .ensureOk("Cannot list refs of %s".format(_display), true)
                 .output);
     }
 
@@ -167,7 +167,7 @@ struct GitRemote {
         auto output = _base
             .withArgs("ls-remote", "--symref", _target, "HEAD")
             .execute
-            .ensureOk(true)
+            .ensureOk("Cannot read the default branch of %s".format(_display), true)
             .output;
         foreach(line; output.splitLines)
             if (line.startsWith(prefix)) {
@@ -192,6 +192,17 @@ struct GitRemote {
         if (refs.length == 0)
             return "";
         return refs[0].commit_sha;
+    }
+
+    // Credentials in a URL target never show in what the remote's git
+    // processes render.
+    unittest {
+        import std.algorithm: canFind;
+        import unit_threaded.assertions;
+
+        auto remote = GitRemote("https://user:TOKEN@host.test/o/r");
+        remote._base.withArgs("ls-remote", remote._target).toString
+            .canFind("TOKEN").shouldBeFalse;
     }
 
     /// Test GitRemote against a real (local, bare) remote

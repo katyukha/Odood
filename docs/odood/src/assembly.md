@@ -5,12 +5,15 @@ that is populated with addons from various sources in semi-automatic way.
 
 The main purpose of assembly is to simplify deployment process to production servers.
 
-Assembly contains `odood-assembly.yml` file (that is also referenced as `assembly-spec`),
-that describes list of addons and list of git sources to populate this assembly with.
+Assembly contains `odood-assembly.yml`, the **assembly definition**. Its `spec` section
+describes the list of addons and the list of git sources to populate this assembly with; other
+sections describe what hosts running the assembly need and what odood produces from it.
 All third-party addons will be placed into `dist` directory inside assembly during `sync` operation.
 
 After `spec` is created/updated there is need to run `sync` operation as next step.
-The `sync` operation updates assembly with latest versions of addons according to the `spec` definition.
+The `sync` operation updates assembly with latest versions of addons according to the `spec` definition,
+and regenerates the files the [`packaging`](./assembly-spec.md#packaging) section asks for, such as
+the `Dockerfile`.
 
 So, after sync is completed, and changes pushed to assembly git repo,
 the servers that use this assembly could be updated in single step, by calling command
@@ -19,9 +22,11 @@ the servers that use this assembly could be updated in single step, by calling c
 
 ## Assembly Spec
 
-Assembly spec is described in `odood-assembly.yml` file in root directory of assembly.
+The assembly definition is stored in `odood-assembly.yml` in the root directory of the
+assembly. Its `spec` section, the part described here, lists what the assembly contains; see
+the [Assembly Definition Reference](./assembly-spec.md) for every section and field.
 
-Assembly spec is [YAML](https://yaml.org/) file that looks like:
+The assembly definition is a [YAML](https://yaml.org/) file that looks like:
 
 ```yaml
 spec:
@@ -61,7 +66,7 @@ git config --global url."git@gitlab.com:".insteadOf "https://gitlab.com/"
 ```
 
 This transparently rewrites HTTPS URLs to SSH at the `git` level whenever Odood runs
-`git clone` or `git fetch`. The `odood-assembly.yml` spec stays unchanged, so CI keeps working
+`git clone` or `git fetch`. The assembly definition stays unchanged, so CI keeps working
 with HTTPS while you get SSH locally.
 
 ### Source naming and addon binding
@@ -188,6 +193,97 @@ spec:
 The `flat` layout is useful when the assembly repository itself is used directly as an Odoo
 addons path without a `dist/` indirection.
 
+### System packages
+
+Some addons call programs or libraries that Odoo does not need itself, for
+example an addon whose manifest lists `external_dependencies: {'bin': ['pdftotext']}`.
+List the Debian packages that provide them in `system-packages.deb`, a
+top-level key of `odood-assembly.yml` beside `spec`:
+
+```yaml
+spec:
+  addons-list:
+    - name: my_pdf_addon
+  sources-list:
+    - url: https://github.com/my/repo
+      ref: 18.0
+system-packages:
+  deb:
+    - poppler-utils
+```
+
+Odood does not work out the package names from the addons' manifests. The
+mapping from a binary to a package is up to you, and can differ between
+distribution releases.
+
+List real packages, not virtual ones such as `awk` or `mail-transport-agent`.
+Odood checks what is installed by package name, so a virtual name is always
+reported missing, and every install runs `apt-get` for it again. Name the
+package that provides it instead, for example `gawk` or `mawk`.
+
+The list can also be edited from the command line. Both commands take
+`--commit` and `--push` like `add-source`:
+
+```bash
+odood assembly add-system-package poppler-utils ghostscript
+odood assembly remove-system-package ghostscript
+```
+
+Removing a package from the list does not uninstall it from servers that
+already have it. The `Dockerfile` follows the list on the next
+`odood assembly sync`, with
+[`packaging.dockerfile.generate: true`](./assembly-spec.md#packaging).
+
+How the packages get installed depends on where the assembly runs:
+
+- **Docker image**: the generated `Dockerfile` installs them before it copies
+  the assembly definition and the addons, so Docker rebuilds that layer only when the list
+  changes.
+- **`odood deploy --assembly-repo`**: runs as root and installs the missing
+  packages before linking the assembly.
+- **`odood assembly install-system-packages`**: installs the missing packages
+  on an existing server. It must be run as root, for example
+  `sudo odood assembly install-system-packages`. It changes nothing in the
+  project, so it is also safe on a developer's machine.
+- **`odood assembly upgrade --install-system-packages`**: installs the packages
+  the pulled assembly definition lists before relinking. It must be run as root.
+- **`odood assembly link`** never installs anything. On a Debian-based host it
+  warns about missing packages and prints the command to install them. On other
+  hosts it does not check them.
+
+### Python requirements
+
+`odood assembly link` installs the Python requirements of the assembly's
+addons in one `pip install`, together with the assembly's own
+`requirements.txt`, the file in the root of the assembly repository. The same
+happens when `odood assembly upgrade`, `odood assembly pull --link` or the
+generated `Dockerfile` relink the assembly.
+
+To pin a version, list it in the assembly's `requirements.txt`:
+
+```text
+# requirements.txt in the assembly root
+phonenumbers==8.13.40
+```
+
+`--with-odoo-requirements` adds Odoo's own `requirements.txt` to that install,
+so pip keeps the versions Odoo pins: a requirement that needs another version
+of one of them makes the link fail instead of replacing it. It also puts back
+any package installed at another version than Odoo pins, for example one
+upgraded by hand on the server. `assembly link`, `assembly upgrade` and
+`assembly pull --link` accept it; it cannot be combined with
+`--individual-requirements`, whose per-addon installs would be free to move
+Odoo's versions again. The generated `Dockerfile` uses it when
+`odood-assembly.yml` sets
+[`packaging.dockerfile.with-odoo-requirements: true`](./assembly-spec.md#packaging).
+
+**Deprecated:** `requirements.lock.txt`, generated by
+`odood assembly sync --generate-lock`. When the file exists, `link` installs
+only from it and warns. It will be removed in odood 0.8.0: it freezes the whole
+virtualenv it is generated in, including the path of Odoo on that machine, so
+it fails on a server where Odoo is installed elsewhere. Delete it, and pin the
+versions you need in `requirements.txt` instead.
+
 ## Assembly workflow
 
 Typical assembly workflow could be split into two parts:
@@ -196,7 +292,7 @@ Typical assembly workflow could be split into two parts:
 
 The first one includes such operations like:
 - Initialization of new assembly
-- Management of assembly spec, that describes what addons and from what sources have to be included in assembly.
+- Management of the assembly definition: its `spec` describes what addons and from what sources have to be included in assembly.
 - Assembly synchronization - just pull latest versions of addons defined in spec, and update the assembly repo.
 
 The second one, includes operations to be performed on server side.
@@ -214,7 +310,7 @@ odood assembly init
 ```
 
 This way, odood will create empty assembly for that project.
-The generated assembly config (`odood-assembly.yml`) could look like:
+The generated assembly definition (`odood-assembly.yml`) could look like:
 
 ```yaml
 spec:
@@ -253,7 +349,7 @@ This produces the same spec as the manual edit above. The commands are
 idempotent: an addon or source that is already present is skipped with a warning
 rather than failing (handy in scripts and CI). Binding an addon to an unknown
 `--source` name is still an error. Both commands accept `--commit` /
-`--commit-message` / `--push` / `--push-to` to commit and push the spec change in
+`--commit-message` / `--push` / `--push-to` to commit and push the change to the assembly definition in
 one step.
 
 To change a source that is already in the spec, use `update-source`. It takes
@@ -302,7 +398,7 @@ odood assembly sync
 ```
 
 After this command, specified addons will be located (updated) in the `dist` folder inside the assembly, ready to commit.
-Also, we have to manually add `odood-assembly.yml` to the git index before committing, to make sure the spec is committed too.
+Also, we have to manually add `odood-assembly.yml` to the git index before committing, to make sure the assembly definition is committed too.
 
 Next, we push the assembly to some git repo, and then we can use it on servers.
 
@@ -349,6 +445,12 @@ For example:
 odood assembly init --repo <url of git repo with assembly>
 ```
 
+If the assembly lists [system packages](#system-packages), install them next:
+
+```bash
+sudo odood assembly install-system-packages
+```
+
 As next step, it is good to link assembly, to ensure all addons from assembly is available on the server.
 To do this, we can use following command
 
@@ -373,6 +475,15 @@ fails on uncommitted changes in the assembly checkout or on a branch that has
 diverged from its upstream. See
 [Production deployment — Upgrading](./production-deployment.md#upgrading) for the
 exact steps, `--start` and `--skip-errors`.
+
+To also install the [system packages](#system-packages) that the new assembly
+version adds, pass `--install-system-packages` (the upgrade must then run as
+root). Without it, the relink only warns about them.
+
+To keep the versions Odoo pins while the relink installs the addons' Python
+requirements, pass `--with-odoo-requirements`. It also puts back packages
+upgraded by hand to Odoo's versions (see
+[Python requirements](#python-requirements)).
 
 #### Docker Compose deployments
 
@@ -401,6 +512,9 @@ This group contains following commands:
 - `odood assembly release` - assign the next assembly version, generate the release
   artifacts, commit them and create the release tag. See [Changelogs and versions](#changelogs-and-versions).
 - `odood assembly link` - completely relink this assembly (remove all links to assembly from `custom_addons`, and create new links). This is needed to ensure that only actual assembly addons linked.
+- `odood assembly install-system-packages` - install the missing Debian packages listed in `system-packages.deb` (run as root). See [System packages](#system-packages).
+- `odood assembly add-addon` / `add-source` / `update-source` - edit the addons and sources of the spec. See [Assembly maintenance](#assembly-maintenance).
+- `odood assembly add-system-package` / `odood assembly remove-system-package` - add or remove Debian packages in `system-packages.deb`.
 - `odood assembly pull` - fast-forward the assembly repo to its upstream (fails on uncommitted changes or a diverged branch); `--link` relinks addons afterwards.
 - `odood assembly upgrade` - simple way to upgrade server that is configured to use assembly.
 - `odood assembly upgrade-sources` - scan each source whose `ref` is a version tag and update the spec to the newest matching tag found on the remote. See [Upgrading pinned sources](#upgrading-pinned-sources).
@@ -436,11 +550,14 @@ odood assembly add-source --github my/private-repo --ref 18.0 --access-group my_
 
 Odood will check environment variable `ODOOD_ASSEMBLY_my_repos_CRED` for access credentials for this repo.
 The format for this variable is: `user:token`; neither part may contain `:`.
-Credentials apply to https sources only (not `crnd:`, which expands to ssh), and
-cannot be combined with a `GIT_CONFIG_COUNT` set in the environment.
+Credentials apply to https sources only (not `crnd:`, which expands to ssh).
 
 When a source has both, `ODOOD_ASSEMBLY_<name>_CRED` is checked first, and
-`ODOOD_ASSEMBLY_<access-group>_CRED` only when that variable is not set.
+`ODOOD_ASSEMBLY_<access-group>_CRED` only when that variable is not set. When
+neither is set, Odood looks the source up in `ODOOD_GIT_CREDENTIALS`, which
+gives credentials by URL prefix, so one line can cover all the repositories of
+an owner, without an `access-group` in the spec (see
+[Private dependencies](./development-workflow.md#private-dependencies)).
 
 Note, that in case of [GitHub Actions](https://docs.github.com/en/actions), you have to provide access token for private repo in [GitHub Actions Secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets).
 Thus, additionally in CI workflow definition, you have to assign secret to correct environment variable (see [docs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow)).
@@ -454,18 +571,29 @@ cannot exist until the branch is merged, and two PRs branched from the same
 point would otherwise both claim the same number.
 
 A release assigns the version once and writes it into every artifact it
-regenerates from that single value: with `--changelog` and `--dockerfile`, the
-tag, the changelog and the Docker image label cannot disagree.
+regenerates from that single value, so the tag, the changelog and the Docker
+image label cannot disagree. Which artifacts the assembly keeps is set in
+[`packaging`](./assembly-spec.md#packaging) in `odood-assembly.yml`:
+
+```yaml
+packaging:
+  changelog: true
+  dockerfile:
+    generate: true
+```
 
 ```bash
-odood assembly release --changelog --dockerfile --push
+odood assembly release --push
 ```
 
 This creates a tag named after the new version, and generates in the root
 directory of the repo:
-- `CHANGELOG.md` - full changelog, with the new release section prepended.
-- `CHANGELOG.latest.md` - changelog of the latest release only.
+- `CHANGELOG.md` - full changelog, with the new release section prepended
+  (`packaging.changelog`).
+- `CHANGELOG.latest.md` - changelog of the latest release only
+  (`packaging.changelog`).
 - `VERSION` - the assembly version, **if the file already exists** (see below).
+- `Dockerfile`, `ADDONS.md`, `ADDONS.csv`, when `packaging` asks for them.
 
 **Note**, that recommended flow for update process is to create separate branch for each update, and apply each update with merge request.
 
@@ -492,8 +620,8 @@ of the assembly.
 
 The file is optional: **its presence is the opt-in**. If the assembly has a
 `VERSION` file, every release updates it. If it does not, none is created
-unless you pass `--version-file`. Once a release tag exists, the tag decides
-the version, whatever the file says.
+unless `packaging.version-file` is `true`. Once a release tag exists, the tag
+decides the version, whatever the file says.
 
 Assemblies created before tag-based releases keep working with no migration
 step: when there is no tag yet, the first release reads `VERSION` to know what
@@ -568,8 +696,8 @@ This file in same format as `CHANGELOG.md`, but contains only info from last upd
 
 Two ways to see the pending changelog before any version is assigned:
 
-- `odood assembly release --dry-run --changelog` prints the rendered changelog
-  section to stdout, without writing, committing or tagging anything.
+- `odood assembly release --dry-run` prints the rendered changelog section to
+  stdout, without writing, committing or tagging anything.
 - `odood assembly sync --changelog-preview` writes the pending changes into
   `CHANGELOG.md` under an `## Unreleased` heading, so an update branch can
   carry the changelog in its diff (for example, for review in a merge
@@ -577,10 +705,63 @@ Two ways to see the pending changelog before any version is assigned:
   unstaged hand edits to the changelog are refused, not overwritten (staged
   changes are taken as the preview's own output).
 
-No cleanup is needed for the `## Unreleased` section:
-`odood assembly release --changelog` regenerates the changelog from the last
-release, replacing it with the released section.
+No cleanup is needed for the `## Unreleased` section: a release with
+`packaging.changelog` regenerates the changelog from the last release,
+replacing it with the released section. Without `packaging.changelog` the
+section stays in `CHANGELOG.md` after the release, so the preview warns.
 
+
+## Upgrading from odood 0.7.1
+
+An `odood-assembly.yml` written for odood 0.7.1 loads unchanged, and the options of
+`odood assembly sync` and `release` that 0.7.2 deprecates still work, with a warning.
+Nothing has to change at once; the steps below move an assembly to what odood 0.8.0
+requires.
+
+1. **Upgrade odood wherever it works on the assembly**: CI images, servers, other
+   tools. odood 0.7.1 ignores the sections added in 0.7.2, and drops them when it
+   saves the file (`add-addon`, `add-source`, `upgrade-sources`).
+
+2. **Fix the keys odood warns about.** odood 0.7.2 names the keys it does not know
+   in the file, usually typos such as `access_group` for `access-group`. Commands
+   that save the file refuse to run while it has them.
+
+3. **Choose the generated files in the file, not on the command line.** Add a
+   [`packaging`](./assembly-spec.md#packaging) section, then drop the options from
+   the CI commands:
+
+   | Option | Key in `packaging` |
+   |---|---|
+   | `release --changelog` | `changelog: true` |
+   | `release --version-file` | `version-file: true` |
+   | `--addons-list-md` | `addons-list-md: true` |
+   | `--addons-list-csv` | `addons-list-csv: true` |
+   | `--dockerfile` | `dockerfile.generate: true` |
+
+   ```yaml
+   packaging:
+     changelog: true
+     addons-list-md: true
+     dockerfile:
+       generate: true
+   ```
+
+   The keys apply to `sync` and to `release` alike: an assembly that passed
+   `--dockerfile` to `release` only now gets its Dockerfile and addon lists
+   regenerated by `sync` too. A Dockerfile is refused for `layout: flat`.
+
+4. **Replace the requirements lock.** Delete `requirements.lock.txt` and drop
+   `--generate-lock`: while the file exists, `link` installs from it alone. Pin the
+   versions you need in the assembly's `requirements.txt`, and link with
+   `--with-odoo-requirements` (`assembly link`, `upgrade`, `pull --link`), or set
+   `packaging.dockerfile.with-odoo-requirements: true` for the Docker image. See
+   [Python requirements](#python-requirements).
+
+5. **List the Debian packages the addons need** in
+   [`system-packages`](#system-packages), instead of installing them by hand on each
+   server and in the Dockerfile. On an existing server, install them once with
+   `sudo odood assembly install-system-packages`, or as part of an upgrade with
+   `sudo odood assembly upgrade --install-system-packages`.
 
 ## Sample CI configuration to build/update assemblies automatically
 
@@ -622,7 +803,6 @@ jobs:
       - name: Sync assembly
         run: |
           odood --config-from-env -v -d assembly -p . sync \
-            --dockerfile \
             --changelog-preview \
             --commit \
             --commit-user='Github Action' \
@@ -630,10 +810,18 @@ jobs:
             --push
 ```
 
-The `--dockerfile` flag instructs Odood to generate (or regenerate) a `Dockerfile` in the assembly
-repository root on every sync. This Dockerfile copies the spec and the synced `dist/` directory into
-the image and runs `odood assembly use` and `odood assembly link` — it is what enables building a
-Docker image from the assembly.
+With `packaging.dockerfile.generate: true` in `odood-assembly.yml`, every sync generates (or
+regenerates) a `Dockerfile` in the assembly repository root:
+
+```yaml
+packaging:
+  dockerfile:
+    generate: true
+```
+
+This Dockerfile copies the assembly definition and the synced `dist/` directory into the image and
+runs `odood assembly use` and `odood assembly link` — it is what enables building a Docker image
+from the assembly.
 
 The `--changelog-preview` flag writes the pending changelog under an
 `## Unreleased` heading, so the update branch carries it in the pull-request
@@ -686,7 +874,6 @@ jobs:
       - name: Sync assembly
         run: |
           odood -v -d --config-from-env assembly sync \
-            --dockerfile \
             --changelog-preview \
             --commit \
             --commit-user='Github Action' \
@@ -733,8 +920,8 @@ jobs:
 Key flags used in the sync step:
 - `--push-to=18.0-assembly-update` — pushes to a dedicated update branch instead of the current one.
 - `--fail-nothing-to-commit` — exits non-zero if no addons changed, preventing a no-op PR.
-- `--dockerfile --changelog-preview` — regenerate the Dockerfile and the changelog preview in the
-  same commit. The push is made with `GITHUB_TOKEN`, which does not trigger other workflows, so
+- `--changelog-preview` — writes the changelog preview in the same commit as the synced addons
+  and, with `packaging.dockerfile.generate`, the Dockerfile. The push is made with `GITHUB_TOKEN`, which does not trigger other workflows, so
   the `Sync assembly` workflow above does not run on the update branch.
 - `assembly use .` — attaches the checked-out assembly to the image's Odood project (saved in its
   `odood.yml`), so the following `assembly` commands need no `-p .`.
@@ -803,8 +990,6 @@ jobs:
       - name: Release assembly
         run: |
           odood -v -d --config-from-env assembly release \
-            --changelog \
-            --dockerfile \
             --commit-user='Github Action' \
             --commit-email='github-action@odood.dev' \
             --push

@@ -289,16 +289,21 @@ void testAddonsManagementBasic(in Project project, in string ukey="n") {
         .run();
     test_result.success.shouldBeTrue();
 
-    // Uninstall an addon that is no longer available on disk: uninstall is a
-    // database-side operation and must work by name alone — the standard
-    // cleanup case after a repo/addon is removed while the module is still
-    // installed in the database (the CLI counterpart resolves such names
-    // leniently, see CommandAddonsUninstall).
+    // Uninstall an addon that is no longer available on disk and was left
+    // 'to upgrade' by an unfinished update: uninstall is a database-side
+    // operation, so the CLI takes the name alone, and Odoo uninstalls a
+    // module 'to upgrade' as well as an installed one.
     project.addons.isInstalled(dbname, "generic_mixin").shouldBeTrue;
     project.directories.addons.join("generic_mixin").remove();
     project.addons.getByName("generic_mixin").isNull.shouldBeTrue;
-    project.addons.uninstall(dbname, "generic_mixin");
-    project.addons.isInstalled(dbname, "generic_mixin").shouldBeFalse;
+    project.databases.get(dbname).runSQLQuery(
+        "UPDATE ir_module_module SET state = 'to upgrade' WHERE name = 'generic_mixin'");
+    project.databases.get(dbname).getAddonState("generic_mixin").get
+        .shouldEqual("to upgrade");
+    runOdoodCLI(project, "addons", "uninstall", "--db", dbname, "generic_mixin")
+        .shouldEqual(0);
+    project.databases.get(dbname).getAddonState("generic_mixin").get
+        .shouldEqual("uninstalled");
 
     // Try to fetch web_responsive from odoo apps
     project.addons.downloadFromOdooApps("web_responsive");
@@ -545,6 +550,7 @@ void testAssembly(Project project, in string ukey="n") {
 
 /// Test `odood assembly release` CLI command, on the state left by `testAssembly`
 void testAssemblyReleaseCLI(Project project) {
+    import odood.lib.assembly: AssemblyPackaging;
     infof("Testing assembly release CLI for %s", project);
 
     auto assembly = project.assembly.raw;
@@ -561,8 +567,12 @@ void testAssemblyReleaseCLI(Project project) {
     runOdoodCLI(project, "assembly", "release", "--fail-nothing-to-release")
         .shouldEqual(1);
 
-    // Removing an addon from the spec is the release-worthy change.
+    // Removing an addon from the spec is the release-worthy change; from now
+    // on the assembly keeps a changelog, which releases write.
     assembly.removeAddon("generic_tag");
+    AssemblyPackaging packaging = assembly.packaging;
+    packaging.changelog = true;
+    assembly.setPackaging(packaging);
     assembly.save();
     repo.add(assembly.spec_path);
     repo.commit("Remove generic_tag from assembly spec");
@@ -601,15 +611,14 @@ void testAssemblyReleaseCLI(Project project) {
         .execute.ensureOk(true);
 
     // Dry run predicts without writing, committing or tagging.
-    runOdoodCLI(project, "assembly", "release", "--dry-run", "--changelog")
-        .shouldEqual(0);
+    runOdoodCLI(project, "assembly", "release", "--dry-run").shouldEqual(0);
     repo.listLocalTags().length.shouldEqual(0);
     repo.getChangedFiles(staged: false).length.shouldEqual(0);
     repo.getChangedFiles(staged: true).length.shouldEqual(0);
 
     // A removed addon is a MAJOR bump: <serie>.0.2.0 -> <serie>.1.0.0.
     immutable expected = "%s.1.0.0".format(serie);
-    runOdoodCLI(project, "assembly", "release", "--changelog").shouldEqual(0);
+    runOdoodCLI(project, "assembly", "release").shouldEqual(0);
     repo.listLocalTags().canFind(expected).shouldBeTrue;
     assembly.version_path.readFileText.shouldEqual(expected ~ "\n");
     assembly.changelog_latest_path.readFileText

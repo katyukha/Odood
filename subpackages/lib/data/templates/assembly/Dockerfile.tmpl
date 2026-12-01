@@ -1,8 +1,17 @@
 {% import odood.lib: _version, is_dev_version %}
-{% import odood.lib.assembly.spec %}
 FROM ghcr.io/katyukha/odood/odoo/{{ assembly.serie }}:{% if is_dev_version %}latest{% else %}{{ _version }}{% endif %}
 
-{% if assembly.spec.layout == AssemblyLayout.STANDARD %}
+{% if assembly.system_packages.deb.length > 0 %}
+# Debian packages the assembly needs (system-packages.deb). Installed
+# before anything is copied, so this layer is rebuilt only when the list changes.
+RUN apt-get update -qq && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -qqq -y --no-install-recommends \
+{% for name; assembly.system_packages.deb %}
+        {{ name }} \
+{% endfor %}
+    && rm -rf /var/lib/apt/lists/*
+
+{% endif %}
 # Copy the assembly spec and addons into a dedicated directory.
 # The spec file is required so that 'odood assembly use' can register the assembly
 # in odood.yml, which makes '--assembly' available for addon install/update commands
@@ -19,22 +28,20 @@ COPY requirements.lock.txt /opt/odoo/assembly/requirements.lock.txt
 # Register the assembly with the project, link addons into custom_addons/,
 # install Python requirements (handled automatically by 'assembly link'),
 # and pre-compile all addon Python files.
+{% if assembly.packaging.dockerfile.with_odoo_requirements %}
+# Odoo's own requirements join the install (packaging.dockerfile.with-odoo-requirements),
+# so an addon's requirement cannot replace a version Odoo pins.
+{% endif %}
 RUN odood assembly use /opt/odoo/assembly && \
-    odood assembly link && \
+    odood assembly link{% if assembly.packaging.dockerfile.with_odoo_requirements %} --with-odoo-requirements{% endif %} && \
     odood venv python -- -m compileall -q /opt/odoo/assembly/dist/ && \
     rm -rf /root/.cache/pip/
-{% elif assembly.spec.layout == AssemblyLayout.FLAT %}
-# WARNING: Building Docker images from assemblies with FLAT layout is not supported.
-#          Switch to standard layout to build Docker images.
-{% else %}
-# Layout {{ assembly.spec.layout }} not supported for Docker yet.
-{% endif %}
 
 LABEL odoo.serie="{{ assembly.serie }}"
-{% if assembly_version %}
+{% if assembly_version.length > 0 %}
 LABEL org.opencontainers.image.version="{{ assembly_version }}"
 {% endif %}
-{% if assembly_source_url %}
+{% if assembly_source_url.length > 0 %}
 LABEL org.opencontainers.image.source="{{ assembly_source_url }}"
 {% endif %}
 STOPSIGNAL SIGINT

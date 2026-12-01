@@ -199,7 +199,7 @@ Project deployOdoo(in DeployConfig config) {
 
     if (!systemUserExists(project.odoo.server_user))
         createSystemUser(
-            project.project_root,
+            config.server_user_home,
             project.odoo.server_user,
             config.odoo.server_user_uid,
             config.odoo.server_user_gid);
@@ -213,6 +213,13 @@ Project deployOdoo(in DeployConfig config) {
     // Config is owned by root, but readable by Odoo
     project.odoo.configfile.chown(0, pw_odoo.pw_gid);
     project.odoo.configfile.setAttributes(octal!640);
+
+    // Owned by root and readable by Odoo, like the config: Odoo must not
+    // change its own environment.
+    project.odoo_env_file.writeFile(
+        renderFile!("templates/deploy/odoo.env.tmpl", config));
+    project.odoo_env_file.chown(0, pw_odoo.pw_gid);
+    project.odoo_env_file.setAttributes(octal!640);
 
     // Odoo can read and write and create files in log directory
     project.directories.log.chown(pw_odoo.pw_uid, pw_odoo.pw_gid);
@@ -231,15 +238,18 @@ Project deployOdoo(in DeployConfig config) {
     project.server.getConfigDataDir.chown(pw_odoo.pw_uid, pw_odoo.pw_gid);
     project.server.getConfigDataDir.setAttributes(octal!750);
 
-    // Make Odoo owner of project root (/opt/odoo), but not recursively,
-    // thus, Odoo will be able to create files there,
-    // but will not be allowed to change existing files.
-    project.project_root.chown(pw_odoo.pw_uid, pw_odoo.pw_gid);
+    // The project root belongs to root, like the code and configuration in
+    // it. Odoo writes to its home instead.
+    project.project_root.chown(0, 0);
+    config.server_user_home.mkdir(true);
+    config.server_user_home.chown(pw_odoo.pw_uid, pw_odoo.pw_gid);
+    config.server_user_home.setAttributes(octal!750);
 
     // Initialize assembly if specified
     if (!config.assembly_repo.isNull) {
         // TODO: Wrap it in try/catch
         project.initializeAssembly(config.assembly_repo.get);
+        project.assembly.raw.installSystemPackages();
         project.assembly.link();
     }
 
@@ -281,4 +291,41 @@ Project deployOdoo(in DeployConfig config) {
 
     infof("Odoo deployed successfully.");
     return project;
+}
+
+
+// The files deploy writes agree on the env file: it parses, and the systemd
+// service loads the file odood reads. The init script does not read it.
+unittest {
+    import unit_threaded.assertions;
+    import std.algorithm.searching: canFind;
+    import thepath.utils: createTempPath;
+    import odood.lib.env_file: parseEnvFile;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    DeployConfig config;
+    config.deploy_path = root.join("odoo");
+    config.odoo.serie = OdooSerie("18.0");
+    auto project = config.prepareOdoodProject();
+
+    parseEnvFile(renderFile!("templates/deploy/odoo.env.tmpl", config), "odoo.env")
+        .length.shouldEqual(0);
+    config.odoo.system_ca_bundle_path = Path("/etc/ssl/certs/ca-certificates.crt");
+    parseEnvFile(renderFile!("templates/deploy/odoo.env.tmpl", config), "odoo.env")
+        .shouldEqual(["REQUESTS_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt"]);
+    // Quoted, so a path the unquoted form cannot hold (a space) still parses.
+    config.odoo.system_ca_bundle_path = Path("/etc/ssl/my certs/ca.pem");
+    parseEnvFile(renderFile!("templates/deploy/odoo.env.tmpl", config), "odoo.env")
+        .shouldEqual(["REQUESTS_CA_BUNDLE": "/etc/ssl/my certs/ca.pem"]);
+
+    renderFile!("templates/deploy/systemd.tmpl", project, config)
+        .canFind("\nEnvironmentFile=-" ~ project.odoo_env_file.toString ~ "\n")
+        .shouldBeTrue;
+
+    immutable init_script = renderFile!("templates/deploy/init.d.tmpl", project, config);
+    init_script.canFind(project.odoo_env_file.toString).shouldBeFalse;
+    init_script.canFind("\nexport REQUESTS_CA_BUNDLE=\"/etc/ssl/my certs/ca.pem\"\n")
+        .shouldBeTrue;
 }
