@@ -1905,57 +1905,32 @@ class GitRepository {
       *         when the remote branch does not match its local
       *         remote-tracking ref (i.e. the remote moved since the last
       *         fetch).
+      *     with_tag = tag to push together with the branch, in one atomic
+      *         push (`git push --atomic`): the remote takes both or neither,
+      *         so its branch never carries a release commit without the
+      *         release tag.
       **/
     void push(in string branch_name=null, in string remote="origin",
-            in bool force_with_lease=false) const {
-        auto cmd = gitCmd.withArgs("push");
-        if (force_with_lease)
-            cmd.addArgs("--force-with-lease");
-        cmd.addArgs(remote, currentBranchRefspec(branch_name));
-        cmd.execute.ensureOk(
-            "Cannot push changes to %s branch".format(
-                pushTarget(branch_name)), true);
-    }
-
-    /** Push the current branch and the tag `tag_name` in one atomic push
-      * (`git push --atomic`): the remote takes both or neither, so its branch
-      * never carries a release commit without the release tag.
-      *
-      * Params:
-      *     tag_name = tag to push.
-      *     branch_name = remote branch to push the current branch to
-      *         (default: the current branch's name).
-      *     remote = remote to push to (default: origin).
-      **/
-    void pushWithTag(in string tag_name, in string branch_name=null,
-            in string remote="origin") const
-    in (tag_name.length > 0) {
-        gitCmd
-            .withArgs(
-                "push", "--atomic", remote,
-                currentBranchRefspec(branch_name), "refs/tags/" ~ tag_name)
-            .execute
-            .ensureOk(
-                "Cannot push branch %s and tag %s to %s".format(
-                    pushTarget(branch_name), tag_name, remote), true);
-    }
-
-    // The remote branch a push of the current branch goes to.
-    private string pushTarget(in string branch_name) const {
+            in bool force_with_lease=false, in string with_tag=null) const {
         auto current_branch = getCurrBranch();
         enforce!OdoodException(
             !current_branch.isNull,
             "Repository push operation is not allowed in detached tree mode");
-        return branch_name ? branch_name : current_branch.get;
+        immutable target = branch_name ? branch_name : current_branch.get;
+
+        auto cmd = gitCmd.withArgs("push");
+        if (force_with_lease)
+            cmd.addArgs("--force-with-lease");
+        if (with_tag)
+            cmd.addArgs("--atomic");
+        cmd.addArgs(remote, "%s:%s".format(current_branch.get, target));
+        if (with_tag)
+            cmd.addArgs("refs/tags/" ~ with_tag);
+        cmd.execute.ensureOk(
+            "Cannot push changes to %s branch".format(target), true);
     }
 
-    // `<current>:<target>`: the current branch pushed to `branch_name`.
-    private string currentBranchRefspec(in string branch_name) const {
-        immutable target = pushTarget(branch_name);
-        return "%s:%s".format(getCurrBranch.get, target);
-    }
-
-    // pushWithTag pushes the branch and the tag together: when the remote
+    // With a tag, push sends the branch and the tag together: when the remote
     // refuses the tag, it takes neither.
     unittest {
         import std.conv: octal;
@@ -1995,12 +1970,12 @@ class GitRepository {
             "#!/bin/sh\n" ~
             "case \"$1\" in refs/tags/*) exit 1;; esac\n");
         setAttributes(hook.toString, octal!755);
-        src.pushWithTag("1.0").shouldThrow;
+        src.push(with_tag: "1.0").shouldThrow;
         remoteRef("refs/heads/" ~ branch).shouldEqual(initial);
         remoteRef("refs/tags/1.0").shouldEqual("");
 
         hook.remove();
-        src.pushWithTag("1.0");
+        src.push(with_tag: "1.0");
         remoteRef("refs/heads/" ~ branch).shouldEqual(src.getCurrCommit);
         remoteRef("refs/tags/1.0^{commit}").shouldEqual(src.getCurrCommit);
     }

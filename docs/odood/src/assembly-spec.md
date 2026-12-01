@@ -24,8 +24,9 @@ spec:
 system-packages:
   deb: [...]
 packaging:
+  changelog: true
   dockerfile:
-    with-odoo-requirements: false
+    generate: true
 ```
 
 ---
@@ -170,10 +171,10 @@ the section is left out of the file.
 Turning an option off stops odood writing the file; it does not remove it.
 Remove a file you no longer want from the repository yourself.
 
-The flags that choose these files for one run (`--changelog`,
-`--version-file`, `--addons-list-md`, `--addons-list-csv` and `--dockerfile`
-of `odood assembly sync` and `release`) are deprecated and will be removed in
-odood 0.8.0. `sync --changelog-preview` stays: the preview is a choice for one
+The flags that choose these files for one run (`--addons-list-md`,
+`--addons-list-csv` and `--dockerfile` of `odood assembly sync` and `release`,
+`--changelog` and `--version-file` of `release`) are deprecated and will be
+removed in odood 0.8.0. `sync --changelog-preview` stays: the preview is a choice for one
 sync, not a file the repository keeps. It needs `changelog: true`, since only
 a release that writes the changelog replaces its `## Unreleased` section;
 without it, the preview warns.
@@ -264,8 +265,8 @@ or upgrade odood if a newer one wrote the key.
 
 Refused, because the value of a known key is wrong:
 
-- a `system-packages` that is not a mapping, or a `deb` name that is not a
-  valid Debian package name;
+- a `system-packages` that is not a mapping, a `deb` that is not a list, or
+  a `deb` name that is not a valid Debian package name;
 - a `packaging` or `packaging.dockerfile` that is not a mapping, or an option
   of them that is not `true` or `false`;
 - `packaging.dockerfile.generate` with `layout: flat`;

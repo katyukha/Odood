@@ -835,7 +835,7 @@ class CommandRepositoryRelease: OdoodCommand {
         infof("Created tag: %s", result.get.new_version);
 
         if (push) {
-            repo.pushWithTag(result.get.new_version.toString);
+            repo.push(with_tag: result.get.new_version.toString);
             infof("Pushed branch and tag to origin.");
         }
         return 0;
@@ -1106,7 +1106,7 @@ class CommandRepositoryHotfixRelease: HotfixBranchCommand {
         infof("Created tag: %s", result.get.new_version);
 
         if (push) {
-            repo.pushWithTag(result.get.new_version.toString);
+            repo.push(with_tag: result.get.new_version.toString);
             infof("Pushed branch and tag to origin.");
         }
         return 0;

@@ -17,16 +17,15 @@ package(odood) immutable string GIT_CREDENTIAL_PASSWORD_ENV = "ODOOD_GIT_CREDENT
 /** Environment for a git process that answers git's credential prompt for
   * the host of the https `url` with `user` and `password`.
   *
-  * Neither ends up in a URL or on the command line, from where git stores or
-  * echoes it: the password reaches the credential helper through an
-  * environment variable. The config entries are added after those that
-  * `GIT_CONFIG_COUNT` already sets in the environment, and replace the other
-  * credential helpers for the host, so that a stored credential cannot
-  * answer instead.
+  * Neither ends up in a URL or on the command line: the password reaches
+  * the credential helper through an environment variable. The config entries
+  * come after those `GIT_CONFIG_COUNT` already sets in the environment, and
+  * replace the other credential helpers for the host, so that a stored
+  * credential cannot answer instead.
   *
-  * The result goes on top of the process environment, as `withEnv` and the
-  * `env` of `GitRepository` and `gitClone` apply it. Merged into another map
-  * with its own `GIT_CONFIG_*` entries, the numbers collide.
+  * Apply the result on top of the process environment (`withEnv`, the `env`
+  * of `GitRepository` and `gitClone`): merged into another map with its own
+  * `GIT_CONFIG_*` entries, the numbers collide.
   **/
 string[string] gitCredentialEnv(in GitURL url, in string user, in string password) {
     enforce!OdoodException(

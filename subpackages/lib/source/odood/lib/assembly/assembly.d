@@ -801,10 +801,9 @@ class Assembly {
       * tagging and pushing are left to the caller.
       *
       * Throws: `OdoodAssemblyException`, before anything is written, as
-      * `generateChangelog(result)` does. Writing can still fail (an I/O
-      * error): the files above written so far are then left written and
-      * staged, and a caller that commits after a failure restores its index
-      * first.
+      * `generateChangelog(result)` does. An I/O error can still leave some
+      * of the files written and staged: a caller that commits after a
+      * failure restores its index first.
       **/
     void generateReleaseFiles(in PrepareReleaseResult result) {
         // First: the changelog's base check must run before anything is written.

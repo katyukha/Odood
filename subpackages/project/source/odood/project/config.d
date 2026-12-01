@@ -20,7 +20,7 @@ enum ProjectServerSupervisor {
     Odood,
 
     /// Server is managed by init script in /etc/init.d odoo.
-    /// Deprecated, removed in odood 0.8.0 (`INIT_SCRIPT_DEPRECATED`).
+    /// Deprecated (`INIT_SCRIPT_DEPRECATED`).
     InitScript,
 
     /// Server is managed by systemd

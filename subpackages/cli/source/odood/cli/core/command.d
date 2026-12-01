@@ -14,8 +14,7 @@ private import odood.cli.core.program: OdoodProgram;
 
 
 /* The project root of a deployment has to be owned by root, like the code
- * and configuration in it; a deployment made by odood 0.7.1 or older has it
- * owned by the server user. */
+ * and configuration in it. */
 private void warnRootOwnedByServerUser(in Project project) {
     import core.sys.posix.unistd: geteuid;
     import theprocess: getSystemUser;

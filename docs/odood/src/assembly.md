@@ -246,7 +246,7 @@ How the packages get installed depends on where the assembly runs:
   `sudo odood assembly install-system-packages`. It changes nothing in the
   project, so it is also safe on a developer's machine.
 - **`odood assembly upgrade --install-system-packages`**: installs the packages
-  the pulled spec lists before relinking. It must be run as root.
+  the pulled assembly definition lists before relinking. It must be run as root.
 - **`odood assembly link`** never installs anything. On a Debian-based host it
   warns about missing packages and prints the command to install them. On other
   hosts it does not check them.
@@ -513,6 +513,7 @@ This group contains following commands:
   artifacts, commit them and create the release tag. See [Changelogs and versions](#changelogs-and-versions).
 - `odood assembly link` - completely relink this assembly (remove all links to assembly from `custom_addons`, and create new links). This is needed to ensure that only actual assembly addons linked.
 - `odood assembly install-system-packages` - install the missing Debian packages listed in `system-packages.deb` (run as root). See [System packages](#system-packages).
+- `odood assembly add-addon` / `add-source` / `update-source` - edit the addons and sources of the spec. See [Assembly maintenance](#assembly-maintenance).
 - `odood assembly add-system-package` / `odood assembly remove-system-package` - add or remove Debian packages in `system-packages.deb`.
 - `odood assembly pull` - fast-forward the assembly repo to its upstream (fails on uncommitted changes or a diverged branch); `--link` relinks addons afterwards.
 - `odood assembly upgrade` - simple way to upgrade server that is configured to use assembly.

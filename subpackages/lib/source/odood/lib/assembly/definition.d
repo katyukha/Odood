@@ -130,9 +130,9 @@ struct AssemblyDefinition {
     }
 
     /** The keys of a loaded `odood-assembly.yml` that are in a deprecated
-      * place, fully qualified: `spec.system-packages`, where odood 0.7.2-dev.1
-      * kept the top-level `system-packages` section. Read until odood 0.8.0;
-      * saving the file moves them. For a file that reads without error.
+      * place, fully qualified: `spec.system-packages`, read as the top-level
+      * `system-packages`. Saving the file moves them. For a file that reads
+      * without error.
       **/
     static string[] deprecatedKeys(in Node root) {
         return root["spec"].containsKey("system-packages")

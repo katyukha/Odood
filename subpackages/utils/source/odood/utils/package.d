@@ -113,11 +113,10 @@ void download(
                 stream.popFront;
             }
 
-            // The stream also ends, without an error, when the server closes
-            // the connection early. Counted here, as `contentReceived` of
-            // requests misses bytes in streaming mode. Content-Length counts
-            // the bytes as sent, so it cannot be checked when requests has
-            // decoded a Content-Encoding.
+            // The stream ends without an error when the server closes the
+            // connection early. Counted here: `contentReceived` of requests
+            // misses bytes in streaming mode. Content-Length counts the bytes
+            // as sent, so there is no check for a decoded Content-Encoding.
             if (response.contentLength >= 0 &&
                     "content-encoding" !in response.responseHeaders &&
                     written < response.contentLength)

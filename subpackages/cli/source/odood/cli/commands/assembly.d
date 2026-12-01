@@ -410,7 +410,7 @@ class CommandAssemblyRelease: AssemblyCommandBase {
             infof("Assembly Release: HEAD is already released as %s.",
                 head_tag.get);
             if (!dryRun && push) {
-                repo.pushWithTag(head_tag.get.toString);
+                repo.push(with_tag: head_tag.get.toString);
                 infof("Assembly Release: pushed branch and tag to origin.");
             }
             return 0;
@@ -456,7 +456,7 @@ class CommandAssemblyRelease: AssemblyCommandBase {
         infof("Assembly Release: created tag %s.", tag_name);
 
         if (push) {
-            repo.pushWithTag(tag_name);
+            repo.push(with_tag: tag_name);
             infof("Assembly Release: pushed branch and tag to origin.");
         }
         return 0;
@@ -800,7 +800,7 @@ class CommandAssemblyAddAddon: AssemblyCommandBase {
 
 /* Saving shared by the commands that edit the assembly definition: stage it,
  * and commit and push it on request. */
-abstract class AssemblySpecCommandBase: AssemblyCommandBase {
+abstract class AssemblyDefinitionCommandBase: AssemblyCommandBase {
     bool commit;
     Nullable!string commitMessage;
     Nullable!string commitUser;
@@ -815,7 +815,7 @@ abstract class AssemblySpecCommandBase: AssemblyCommandBase {
     /// Register the commit and push options. Called after the command's own
     /// options, which help lists first.
     protected void addSaveOptions() {
-        this.addFlag!(commit)("", "commit", "Commit the updated spec.");
+        this.addFlag!(commit)("", "commit", "Commit the updated assembly definition.");
         this.addOption!(commitMessage)("", "commit-message", "Commit message.");
         this.addOption!(commitUser)("", "commit-user", "Name of user to use for commit.");
         this.addOption!(commitEmail)("", "commit-email", "Email of user to use for commit.");
@@ -824,7 +824,7 @@ abstract class AssemblySpecCommandBase: AssemblyCommandBase {
     }
 
     /// Save and stage the assembly definition, then commit and push it as requested.
-    protected void saveSpec(Assembly assembly, in string default_message) {
+    protected void saveDefinition(Assembly assembly, in string default_message) {
         assembly.save();
         assembly.repo.add(assembly.spec_path);
 
@@ -841,7 +841,7 @@ abstract class AssemblySpecCommandBase: AssemblyCommandBase {
 
 
 /* Options shared by the commands that add or change a git source in the spec. */
-abstract class AssemblySourceCommandBase: AssemblySpecCommandBase {
+abstract class AssemblySourceCommandBase: AssemblyDefinitionCommandBase {
     Nullable!string url;
     Nullable!string github;
     Nullable!string oca;
@@ -918,7 +918,7 @@ class CommandAssemblyAddSource: AssemblySourceCommandBase {
             return 0;
         }
 
-        saveSpec(assembly, "[ASSEMBLY] Add source: %s".format(git_url.get));
+        saveDefinition(assembly, "[ASSEMBLY] Add source: %s".format(git_url.get));
         infof("Added source %s to assembly spec.", git_url.get);
         return 0;
     }
@@ -972,7 +972,7 @@ class CommandAssemblyUpdateSource: AssemblySourceCommandBase {
                 ("Assembly has no source named '%s'; give its URL " ~
                  "(--url, --github, --oca, --crnd) to add it.").format(name.get));
             addNewSource(assembly, url_given.get);
-            saveSpec(assembly, "[ASSEMBLY] Add source: %s".format(url_given.get));
+            saveDefinition(assembly, "[ASSEMBLY] Add source: %s".format(url_given.get));
             infof("Added source %s to assembly spec.", url_given.get);
             return 0;
         }
@@ -1003,7 +1003,7 @@ class CommandAssemblyUpdateSource: AssemblySourceCommandBase {
         }
 
         assembly.replaceSource(current.get, updated);
-        saveSpec(assembly, "[ASSEMBLY] Update source: %s".format(label));
+        saveDefinition(assembly, "[ASSEMBLY] Update source: %s".format(label));
         infof("Updated source %s in assembly spec.", label);
         return 0;
     }
@@ -1021,7 +1021,7 @@ private void hintDockerfileUpdate(Assembly assembly) {
 }
 
 
-class CommandAssemblyAddSystemPackage: AssemblySpecCommandBase {
+class CommandAssemblyAddSystemPackage: AssemblyDefinitionCommandBase {
     string[] packages;
 
     this() {
@@ -1053,7 +1053,7 @@ class CommandAssemblyAddSystemPackage: AssemblySpecCommandBase {
             return 0;
         }
 
-        saveSpec(assembly, "[ASSEMBLY] Add system package(s): %s".format(added.join(", ")));
+        saveDefinition(assembly, "[ASSEMBLY] Add system package(s): %s".format(added.join(", ")));
         infof("Added system package(s): %s", added.join(", "));
         hintDockerfileUpdate(assembly);
         return 0;
@@ -1061,7 +1061,7 @@ class CommandAssemblyAddSystemPackage: AssemblySpecCommandBase {
 }
 
 
-class CommandAssemblyRemoveSystemPackage: AssemblySpecCommandBase {
+class CommandAssemblyRemoveSystemPackage: AssemblyDefinitionCommandBase {
     string[] packages;
 
     this() {
@@ -1096,7 +1096,7 @@ class CommandAssemblyRemoveSystemPackage: AssemblySpecCommandBase {
             return 0;
         }
 
-        saveSpec(assembly, "[ASSEMBLY] Remove system package(s): %s".format(removed.join(", ")));
+        saveDefinition(assembly, "[ASSEMBLY] Remove system package(s): %s".format(removed.join(", ")));
         infof("Removed system package(s): %s", removed.join(", "));
         hintDockerfileUpdate(assembly);
         return 0;
