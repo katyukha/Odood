@@ -1026,6 +1026,29 @@ class GitRepository {
         cmd.execute.ensureOk(true);
     }
 
+    // The message is committed as given: lines starting with `#`, such as
+    // markdown headings, are text, not comments git would drop.
+    unittest {
+        import unit_threaded.assertions;
+        import thepath.utils: createTempPath;
+
+        auto root = createTempPath;
+        scope(exit) root.remove();
+
+        auto repo = GitRepository.initialize(root.join("repo"));
+        repo.path.join("f.txt").writeFile("v1");
+        repo.add(repo.path.join("f.txt"));
+
+        immutable message =
+            "Release 1.0\n\n### Added addons\n\n- `my_addon`\n\n#1 is not an issue";
+        repo.commit(message);
+
+        repo.gitCmd
+            .withArgs("log", "-1", "--format=%B")
+            .execute.ensureOk(true).output.strip
+            .shouldEqual(message);
+    }
+
     /** List all tag names visible on the given remote.
       *
       * Runs `git ls-remote` inside the repository using the remote NAME (not a

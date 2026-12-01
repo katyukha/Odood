@@ -27,7 +27,8 @@ docs.
     odood is refused.
 - Library: `gitCredentialEnv`, `resolveGitCredentialEnv`,
   `RepositoryManager.withCredentials`, `odood.lib.deb`, `odood.lib.env_file`,
-  `Project.odooEnv`, `AssemblyDefinition`, `with_tag` of `GitRepository.push`; on
+  `Project.odooEnv`, `AssemblyDefinition`, `with_tag` of `GitRepository.push`,
+  `sections_only` of `renderChangelog`; on
   `Assembly`: `system_packages`, `packaging`, `setPackaging`,
   `installSystemPackages`, `addSystemPackageDeb` / `removeSystemPackageDeb`,
   `generateReleaseFiles`.
