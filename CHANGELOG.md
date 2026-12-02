@@ -95,6 +95,8 @@ All removed in odood 0.8.0:
 - The generated `Dockerfile` works for an assembly whose `origin` is a local
   path, and has no empty labels.
 
+---
+
 ## Release 0.7.1 (2026-11-06)
 
 ### Added
