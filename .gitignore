@@ -22,3 +22,6 @@ odood-test-*
 cobertura.xml
 /.vscode/
 __pycache__/
+
+# Local agent notes; the shared guide is AGENTS.md
+/CLAUDE.md
