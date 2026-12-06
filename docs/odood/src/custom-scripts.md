@@ -81,7 +81,7 @@ directory they live in:
 
 ```bash
 $ odood script list
-Repository scripts (repositories/my-addons/.odood-scripts):
+Repository scripts (repositories/my-addons/.odood-scripts, current):
     recompute_totals.py
     seed_demo.sql
 
@@ -99,8 +99,15 @@ Because the repository directory is searched first, a project-level script
 named like a repository one cannot be reached by name — the listing marks it as
 *shadowed*. Pass its full path to run it anyway.
 
+To see the scripts of every repository in the project, pass `--all-repos`.
+Repositories other than the current one are listed last, and only when they
+have scripts. Their scripts cannot be run by name from where you are, so they
+take no part in shadowing: run `odood script` from inside their repository, or
+pass the script's absolute path.
+
 Paths are shown relative to the project root; pass `--absolute` for absolute
-paths. Use `--json` to get the same listing in machine-readable form.
+paths. Use `--json` to get the same listing in machine-readable form; there
+`by_name` tells whether a group's scripts can be run by name.
 
 ## Passing parameters with environment variables
 

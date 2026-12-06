@@ -131,6 +131,10 @@ struct ScriptGroup {
     Path directory;
 
     OdoodScript[] scripts;
+
+    /// Scripts here are found by name; false for the other repositories
+    /// that `listScripts` adds with `all_repos`
+    bool by_name;
 }
 
 
@@ -167,11 +171,11 @@ private OdoodScript[] scanScriptDir(in Path directory) {
 /** List the scripts, taking `.odood-scripts/` from the git repository
   * enclosing the current directory, if any.
   **/
-ScriptGroup[] listScripts(in Project project) {
+ScriptGroup[] listScripts(in Project project, in bool all_repos=false) {
     Nullable!Path repo_path;
     if (Path.current.isGitRepo)
         repo_path = getGitTopLevel(Path.current);
-    return listScripts(project, repo_path);
+    return listScripts(project, repo_path, all_repos);
 }
 
 
@@ -182,23 +186,32 @@ ScriptGroup[] listScripts(in Project project) {
   * Groups come in resolution order. A missing directory yields an empty
   * group, so callers can still show where scripts are looked for.
   *
+  * With `all_repos`, the `.odood-scripts/` of the project's other
+  * repositories follow as `repository` groups, sorted by directory. Those are
+  * not found by name (`by_name` is false), thus they neither shadow nor are
+  * shadowed, and a repository without scripts yields no group.
+  *
   * Params:
   *     project = Odood project, providing the `scripts/` directory
   *     repo_path = repository root to scan `.odood-scripts/` in, if any
+  *     all_repos = also list the scripts of the other repositories
   *
   * Returns: one group per script directory.
   **/
-ScriptGroup[] listScripts(in Project project, in Nullable!Path repo_path) {
+ScriptGroup[] listScripts(
+        in Project project,
+        in Nullable!Path repo_path,
+        in bool all_repos=false) {
     ScriptGroup[] groups;
     if (!repo_path.isNull) {
         auto directory = repo_path.get.join(".odood-scripts");
         groups ~= ScriptGroup(
-            ScriptSource.repository, directory, scanScriptDir(directory));
+            ScriptSource.repository, directory, scanScriptDir(directory), true);
     }
 
     auto project_dir = project.project_root.join("scripts");
     groups ~= ScriptGroup(
-        ScriptSource.project, project_dir, scanScriptDir(project_dir));
+        ScriptSource.project, project_dir, scanScriptDir(project_dir), true);
 
     bool[string] seen;
     foreach(ref group; groups)
@@ -206,7 +219,30 @@ ScriptGroup[] listScripts(in Project project, in Nullable!Path repo_path) {
             script.shadowed = (script.name in seen) !is null;
             seen[script.name] = true;
         }
+
+    if (all_repos)
+        groups ~= listOtherRepoScripts(project, repo_path);
     return groups;
+}
+
+
+/// Groups of the project's repositories other than `repo_path` that have scripts.
+private ScriptGroup[] listOtherRepoScripts(
+        in Project project, in Nullable!Path repo_path) {
+    ScriptGroup[] result;
+    foreach(repo; project.repositories.list) {
+        // Real paths: the enclosing repository comes from git, which resolves
+        // symlinks, while `list` keeps the path under `repositories/`.
+        if (!repo_path.isNull && repo.path.realPath == repo_path.get.realPath)
+            continue;
+        auto directory = repo.path.join(".odood-scripts");
+        auto scripts = scanScriptDir(directory);
+        if (scripts.length)
+            result ~= ScriptGroup(
+                ScriptSource.repository, directory, scripts, false);
+    }
+    return result.sort!(
+        (a, b) => a.directory.toString < b.directory.toString).array;
 }
 
 
@@ -267,4 +303,72 @@ unittest {
     no_repo_groups.length.should == 1;
     no_repo_groups[0].source.should == ScriptSource.project;
     no_repo_groups[0].scripts.length.should == 0;
+}
+
+
+// With all_repos, the other repositories follow as their own groups, apart
+// from name resolution.
+unittest {
+    import unit_threaded.assertions;
+    import thepath.utils: createTempPath;
+    import std.algorithm: map, filter;
+    import std.array: array;
+    import odood.utils.odoo.serie: OdooSerie;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto project = new Project(root, OdooSerie(17));
+    auto repos_dir = root.join("repositories");
+
+    auto current = repos_dir.join("acme", "current");
+    current.join(".git").mkdir(true);
+    current.join(".odood-scripts").mkdir(true);
+    current.join(".odood-scripts", "seed.sql").writeFile("");
+
+    auto other = repos_dir.join("acme", "other");
+    other.join(".git").mkdir(true);
+    other.join(".odood-scripts").mkdir(true);
+    other.join(".odood-scripts", "cleanup.sql").writeFile("");
+    other.join(".odood-scripts", "seed.sql").writeFile("");
+
+    // A repository without scripts yields no group.
+    repos_dir.join("oca", "no-scripts", ".git").mkdir(true);
+
+    root.join("scripts").mkdir(true);
+    root.join("scripts", "cleanup.sql").writeFile("");
+
+    auto groups = listScripts(project, current.nullable, true);
+    groups.map!(g => g.source).array.should == [
+        ScriptSource.repository, ScriptSource.project, ScriptSource.repository];
+    groups.map!(g => g.by_name).array.should == [true, true, false];
+    groups[0].directory.should == current.join(".odood-scripts");
+    groups[2].directory.should == other.join(".odood-scripts");
+    groups[2].scripts.map!(s => s.name).array.should == [
+        "cleanup.sql", "seed.sql"];
+
+    // Other repositories are not searched by name: they neither shadow the
+    // project's 'cleanup.sql' nor are shadowed by the current 'seed.sql'.
+    groups[1].scripts.map!(s => s.shadowed).array.should == [false];
+    groups[2].scripts.map!(s => s.shadowed).array.should == [false, false];
+
+    listScripts(project, current.nullable)
+        .filter!(g => !g.by_name)
+        .empty.shouldBeTrue;
+
+    // Outside a repository, every repository with scripts is listed, sorted.
+    listScripts(project, Nullable!Path.init, true)
+        .filter!(g => !g.by_name)
+        .map!(g => g.directory).array.should == [
+            current.join(".odood-scripts"), other.join(".odood-scripts")];
+
+    // The enclosing repository is recognized through a symlink too.
+    version(Posix) {
+        auto link = root.join("current-link");
+        current.symlink(link);
+        listScripts(project, link.nullable, true)
+            .filter!(g => !g.by_name)
+            .map!(g => g.directory).array.should == [
+                other.join(".odood-scripts")];
+    }
 }

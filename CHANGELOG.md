@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `odood script list --all-repos`: also lists the scripts of the project's
+  other repositories. In `--json`, `by_name` tells whether a group's scripts
+  can be run by name.
+
 ## Release 0.7.2 (2026-12-01)
 
 Upgrade every odood that works on an assembly (CI images, other tools) before

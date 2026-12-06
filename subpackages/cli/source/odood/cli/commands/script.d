@@ -88,15 +88,26 @@ private string sourceLabel(in ScriptSource source) {
 }
 
 
+/// Whether the group is the repository enclosing the current directory, the
+/// one whose scripts are found by name.
+private bool isCurrentRepo(in ScriptGroup group) {
+    return group.source == ScriptSource.repository && group.by_name;
+}
+
+
 class CommandScriptList: OdoodCommand {
     bool json;
     bool absolute;
+    bool all_repos;
 
     this() {
         super("list", "List scripts that can be run by name.");
         this.addFlag!(json)("", "json", "Output the script list as JSON.");
         this.addFlag!(absolute)("", "absolute",
             "Show absolute paths instead of paths relative to the project root.");
+        this.addFlag!(all_repos)("", "all-repos",
+            "Also list the scripts of the project's other repositories. " ~
+            "They cannot be run by name from here.");
     }
 
     /// Source that provides a shadowed name.
@@ -125,6 +136,7 @@ class CommandScriptList: OdoodCommand {
                 "directory": JSONValue(
                     displayPath(project.project_root, group.directory, absolute)),
                 "scripts": JSONValue(scripts),
+                "by_name": JSONValue(group.by_name),
             ]);
         }
         printJSON(JSONValue(result));
@@ -135,9 +147,10 @@ class CommandScriptList: OdoodCommand {
             if (i > 0)
                 writeln();
             writefln(
-                "%s (%s):",
+                "%s (%s%s):",
                 "%s scripts".format(sourceLabel(group.source).capitalize).bold,
-                displayPath(project.project_root, group.directory, absolute));
+                displayPath(project.project_root, group.directory, absolute),
+                isCurrentRepo(group) ? ", current" : "");
 
             if (group.scripts.length == 0) {
                 writeln("    (no scripts)");
@@ -155,16 +168,27 @@ class CommandScriptList: OdoodCommand {
                     writefln("    %s", script.name);
         }
 
-        if (!groups.any!(g => g.source == ScriptSource.repository))
+        immutable in_repo = groups.any!(g => isCurrentRepo(g));
+        if (groups.any!(g => !g.by_name))
+            writeln(
+                "\nScripts of other repositories cannot be run by name from " ~
+                "here: run `odood script` from inside their repository, or " ~
+                "pass the script's absolute path (shown with --absolute).");
+        else if (all_repos)
+            writeln(in_repo ?
+                "\nNo other repository has scripts in .odood-scripts/." :
+                "\nNo repository has scripts in .odood-scripts/.");
+        else if (!in_repo)
             writeln(
                 "\nNot inside a git repository, thus no repository scripts " ~
                 "are listed. Run this from a repository to see its " ~
-                ".odood-scripts/ directory.");
+                ".odood-scripts/ directory, or pass --all-repos to list the " ~
+                "scripts of every repository.");
     }
 
     override int execute() {
         auto project = this.loadProject;
-        auto groups = listScripts(project);
+        auto groups = listScripts(project, all_repos);
 
         if (json)
             displayJSON(project, groups);

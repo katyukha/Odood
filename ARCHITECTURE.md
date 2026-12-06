@@ -89,7 +89,7 @@ Project-free modules only — nothing here may import `odood.project`:
 - `odoo/db.d`, `odoo/db_utils.d` — Lower-level database helpers.
 - `odoo/lodoo.d` — `LOdoo`: Python-level Odoo introspection via the `tipy` binding.
 - `odoo/test.d` — `OdooTestRunner`: runs Odoo module tests with enhanced error reporting.
-- `odoo/script.d` — Run Python/SQL scripts against a database.
+- `odoo/script.d` — Locates Python/SQL scripts by name (`<repo>/.odood-scripts/`, `<project>/scripts/`) and lists them, optionally across all repositories.
 - `server/` — `OdooServer`: start/stop/restart/status using system service or direct process. `log_pipe.d` streams server log output.
 - `install/` — Installation procedures for Odoo (archive or git) and Python.
 - `deploy/` — Production deployment logic (Linux only). The project root is owned by root; the server user owns only `data/`, `logs/` and its home, `home/`.
