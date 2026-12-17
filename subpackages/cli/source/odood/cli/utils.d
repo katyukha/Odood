@@ -3,12 +3,51 @@ module odood.cli.utils;
 private import std.stdio: writefln, writeln;
 private import std.conv: to;
 private import std.json: JSONValue, toJSON, JSONOptions;
+private import std.logger: infof;
+private import std.typecons: Nullable, nullable;
+private import std.algorithm: canFind;
 
 private import thepath: Path;
 
 private import odood.lib.odoo.log: OdooLogRecord;
+private import odood.lib.addons.repository: AddonRepository;
+private import odood.utils.odoo.serie: OdooSerie;
 
 private import colored;
+
+
+/** Handle a release tag at HEAD, before a release command computes a new
+  * version.
+  *
+  * Measured from a tag at HEAD a release finds no changes, so a release
+  * whose push failed is pushed here: with `push`, when origin lacks the tag.
+  * Otherwise there is nothing to release.
+  *
+  * Returns: null when HEAD has no release tag of `serie`, and the release
+  * goes on; otherwise the exit code of the command.
+  **/
+Nullable!int finishReleaseAtHead(
+        AddonRepository repo, in OdooSerie serie, in bool push,
+        in bool dry_run, in bool fail_nothing_to_release) {
+    auto head_tag = repo.releasedAtHead(serie);
+    if (head_tag.isNull)
+        return Nullable!int.init;
+
+    immutable tag = head_tag.get.toString;
+    if (push && !repo.listRemoteTags("origin").canFind(tag)) {
+        if (dry_run) {
+            infof("Would push release %s, tagged at HEAD, to origin.", tag);
+            return 0.nullable;
+        }
+        infof("HEAD is released as %s, but origin lacks the tag: pushing it.", tag);
+        repo.push(with_tag: tag);
+        infof("Pushed branch and tag to origin.");
+        return 0.nullable;
+    }
+
+    infof("Nothing to release: HEAD is already released as %s.", tag);
+    return (fail_nothing_to_release ? 1 : 0).nullable;
+}
 
 
 /** Format a filesystem path for display relative to the project root.

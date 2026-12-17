@@ -703,6 +703,49 @@ class AddonRepository : GitRepository{
         return PrepareReleaseResult(changes.repo_version, changes, start_ref).nullable;
     }
 
+    /** Release tag of `serie` pointing at HEAD; the latest one when there
+      * are several.
+      *
+      * Detects a release that was tagged but not pushed: measured from that
+      * tag, the next release sees no changes.
+      *
+      * Returns: null when HEAD has no release tag of `serie`.
+      **/
+    Nullable!OdooStdVersion releasedAtHead(in OdooSerie serie) const {
+        auto tags = listLocalTags(points_at: "HEAD")
+            .map!(t => OdooStdVersion(t))
+            .filter!(v => v.isStandard && v.serie == serie)
+            .array;
+        if (tags.empty)
+            return Nullable!OdooStdVersion.init;
+        return tags.maxElement.nullable;
+    }
+
+    /** Check the release invariants before any artifact is generated.
+      *
+      * Throws: OdoodException when the release tag already exists (stale
+      * version), or the tree has uncommitted changes, so that the tag points
+      * at exactly the content the version was computed from. Disable
+      * `check_working_tree` only for a preview.
+      **/
+    void validateRelease(
+            in OdooStdVersion new_version,
+            in bool check_working_tree = true) const {
+        enforce!OdoodException(
+            !listLocalTags().canFind(new_version.toString),
+            ("Release tag %s already exists. The version was computed from " ~
+             "stale information — fetch the latest changes and recompute.")
+                .format(new_version));
+
+        if (check_working_tree)
+            enforce!OdoodException(
+                getChangedFiles(staged: false).length == 0
+                && getChangedFiles(staged: true).length == 0,
+                "The repository has uncommitted changes. Commit or stash " ~
+                "them before releasing: the release tag must point at " ~
+                "exactly the content the version was computed from.");
+    }
+
     /** Generate CHANGELOG.md and CHANGELOG.latest.md for a repo release.
       *
       * Restores CHANGELOG.md from result.start_ref (if present) before
@@ -1364,6 +1407,52 @@ unittest {
     repo.commit("Release 17.0.1.0.0");
     repo.setTag("17.0.1.0.0");
     repo.prepareInitialRelease(OdooSerie("17.0")).shouldThrow!OdoodException;
+}
+
+
+// A release is refused on a dirty tree and on a taken tag; a release tag at
+// HEAD is found, the latest of the serie when there are several.
+unittest {
+    import unit_threaded.assertions;
+    import thepath: createTempPath;
+    import odood.exception: OdoodException;
+    import odood.utils.odoo.serie: OdooSerie;
+
+    auto root = createTempPath;
+    scope(exit) root.remove();
+
+    auto repo = new AddonRepository(GitRepository.initialize(root.join("repo")));
+    repo.path.join("addon_a").mkdir(false);
+    repo.path.join("addon_a", "__manifest__.py").writeFile(
+        `{"name": "addon_a", "version": "17.0.1.0.0"}`);
+    repo.add(repo.path.join("addon_a"));
+    repo.commit("Initial commit");
+
+    repo.releasedAtHead(OdooSerie("17.0")).isNull.shouldBeTrue;
+    repo.validateRelease(OdooStdVersion("17.0.1.0.0"));
+
+    // Unstaged and staged changes are refused; a preview tolerates them.
+    repo.path.join("addon_a", "__manifest__.py").writeFile(
+        `{"name": "addon_a", "version": "17.0.1.1.0"}`);
+    repo.validateRelease(OdooStdVersion("17.0.1.0.0"))
+        .shouldThrow!OdoodException;
+    repo.validateRelease(OdooStdVersion("17.0.1.0.0"), check_working_tree: false);
+    repo.add(repo.path.join("addon_a"));
+    repo.validateRelease(OdooStdVersion("17.0.1.0.0"))
+        .shouldThrow!OdoodException;
+    repo.commit("Bump addon_a");
+
+    // Tags of another serie, and other tags, are not releases of this one.
+    repo.setTag("16.0.4.0.0");
+    repo.setTag("not-a-version");
+    repo.releasedAtHead(OdooSerie("17.0")).isNull.shouldBeTrue;
+    repo.setTag("17.0.1.0.0");
+    repo.setTag("17.0.1.1.0");
+    repo.releasedAtHead(OdooSerie("17.0")).get.toString.should == "17.0.1.1.0";
+
+    // A taken tag is refused, a preview included.
+    repo.validateRelease(OdooStdVersion("17.0.1.1.0"), check_working_tree: false)
+        .shouldThrow!OdoodException;
 }
 
 

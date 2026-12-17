@@ -7,7 +7,7 @@ private import std.exception: enforce;
 private import std.stdio: writeln;
 private import std.conv: to;
 private import std.json: JSONValue;
-private import odood.cli.utils: printJSON, displayPath;
+private import odood.cli.utils: printJSON, displayPath, finishReleaseAtHead;
 
 private import darkcommand;
 private import thepath: Path;
@@ -720,9 +720,9 @@ class CommandRepositoryRelease: OdoodCommand {
         this.addOption!(commitMessage)("", "commit-message",
             "Commit message for the changelog commit (default: 'Release <version>').");
         this.addOption!(commitUser)("", "commit-user",
-            "Git author name for the changelog commit.");
+            "Git name for the release commit and tag.");
         this.addOption!(commitEmail)("", "commit-email",
-            "Git author email for the changelog commit.");
+            "Git email for the release commit and tag.");
     }
 
     override int execute() {
@@ -781,6 +781,12 @@ class CommandRepositoryRelease: OdoodCommand {
                 serie_str, remote_ref);
         }
 
+        auto at_head = finishReleaseAtHead(
+            repo, project.odoo.serie, push: push, dry_run: dryRun,
+            fail_nothing_to_release: failNothingToRelease);
+        if (!at_head.isNull)
+            return at_head.get;
+
         Nullable!VersionPart override_part;
         if (major)
             override_part = VersionPart.MAJOR.nullable;
@@ -801,6 +807,9 @@ class CommandRepositoryRelease: OdoodCommand {
                 exitWith(1);
             return 0;
         }
+
+        // A dry run checks the tag but tolerates a dirty tree.
+        repo.validateRelease(result.get.new_version, check_working_tree: !dryRun);
 
         if (dryRun) {
             infof("Would release version %s.", result.get.new_version);
@@ -831,7 +840,10 @@ class CommandRepositoryRelease: OdoodCommand {
             infof("Release artifacts committed.");
         }
 
-        repo.setTag(result.get.new_version.toString);
+        repo.setTag(
+            result.get.new_version.toString,
+            username: commitUser.isNull ? null : commitUser.get,
+            useremail: commitEmail.isNull ? null : commitEmail.get);
         infof("Created tag: %s", result.get.new_version);
 
         if (push) {
@@ -1049,9 +1061,9 @@ class CommandRepositoryHotfixRelease: HotfixBranchCommand {
         this.addOption!(commitMessage)("", "commit-message",
             "Commit message for the changelog commit (default: 'Release <version>').");
         this.addOption!(commitUser)("", "commit-user",
-            "Git author name for the changelog commit.");
+            "Git name for the release commit and tag.");
         this.addOption!(commitEmail)("", "commit-email",
-            "Git author email for the changelog commit.");
+            "Git email for the release commit and tag.");
     }
 
     override int execute() {
@@ -1060,6 +1072,12 @@ class CommandRepositoryHotfixRelease: HotfixBranchCommand {
         auto base = resolveChainBase(project, repo);
 
         infof("Releasing hotfix on chain base: %s", base);
+
+        auto at_head = finishReleaseAtHead(
+            repo, project.odoo.serie, push: push, dry_run: dryRun,
+            fail_nothing_to_release: failNothingToRelease);
+        if (!at_head.isNull)
+            return at_head.get;
 
         auto result = repo.prepareRelease(
             serie: project.odoo.serie,
@@ -1072,6 +1090,9 @@ class CommandRepositoryHotfixRelease: HotfixBranchCommand {
                 exitWith(1);
             return 0;
         }
+
+        // A dry run checks the tag but tolerates a dirty tree.
+        repo.validateRelease(result.get.new_version, check_working_tree: !dryRun);
 
         if (dryRun) {
             infof("Would release version %s.", result.get.new_version);
@@ -1102,7 +1123,10 @@ class CommandRepositoryHotfixRelease: HotfixBranchCommand {
             infof("Release artifacts committed.");
         }
 
-        repo.setTag(result.get.new_version.toString);
+        repo.setTag(
+            result.get.new_version.toString,
+            username: commitUser.isNull ? null : commitUser.get,
+            useremail: commitEmail.isNull ? null : commitEmail.get);
         infof("Created tag: %s", result.get.new_version);
 
         if (push) {

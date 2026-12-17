@@ -7,6 +7,23 @@
 - `odood script list --all-repos`: also lists the scripts of the project's
   other repositories. In `--json`, `by_name` tells whether a group's scripts
   can be run by name.
+- Library: `AddonRepository.releasedAtHead` and `validateRelease`; `username`
+  and `useremail` of `GitRepository.setTag`.
+
+### Changed
+
+- `odood repo release` and `repo hotfix release` refuse uncommitted changes
+  (`--dry-run` still works). Commit or stash them before releasing.
+
+### Fixed
+
+- `--commit-user` and `--commit-email` of `odood repo release`,
+  `repo hotfix release` and `assembly release` apply to the release tag too,
+  so CI without a git identity can release.
+- `odood repo release` and `repo hotfix release` push a release that was
+  tagged but not pushed, when run again with `--push`.
+- `odood assembly release --fail-nothing-to-release` exits with `1` when HEAD
+  is already released.
 
 ## Release 0.7.2 (2026-12-01)
 

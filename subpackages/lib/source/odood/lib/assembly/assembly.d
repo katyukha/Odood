@@ -436,20 +436,11 @@ class Assembly {
         return Nullable!OdooStdVersion.init;
     }
 
-    /** Release tag of this serie pointing at HEAD.
-      *
-      * Detects a release that was tagged but not pushed: measured from that
-      * tag, the next run would see no changes.
-      *
-      * Returns: null when HEAD has no release tag of this serie.
+    /** Release tag of this serie pointing at HEAD. See
+      * `AddonRepository.releasedAtHead`.
       **/
     Nullable!OdooStdVersion releasedAtHead() {
-        foreach(tag; repo.listLocalTags(points_at: "HEAD")) {
-            auto ver = OdooStdVersion(tag);
-            if (ver.isStandard && ver.serie == serie)
-                return ver.nullable;
-        }
-        return Nullable!OdooStdVersion.init;
+        return repo.releasedAtHead(serie);
     }
 
     /** Revision to compare against when the assembly has no release tag yet:

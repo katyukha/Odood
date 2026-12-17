@@ -1013,15 +1013,27 @@ class GitRepository {
         cmd.execute.ensureOk(true);
     }
 
+    /** Arguments that make git record `username` and `useremail` in a new
+      * commit or tag. An empty value is left to the git configuration.
+      **/
+    private static string[] identityArgs(in string username, in string useremail) {
+        string[] args;
+        if (!username.empty)
+            args ~= ["-c", "user.name=" ~ username];
+        if (!useremail.empty)
+            args ~= ["-c", "user.email=" ~ useremail];
+        return args;
+    }
+
     /** Commit changes to git repository
+      *
+      * Params:
+      *     username = author and committer name; default from the git configuration.
+      *     useremail = author and committer email; default from the git configuration.
       **/
     void commit(in string message, in string username=null, in string useremail=null) const {
         auto cmd = gitCmd;
-        if (!username.empty)
-            cmd.addArgs("-c", "user.name='%s'".format(username));
-        if (!useremail.empty)
-            cmd.addArgs("-c", "user.email='%s'".format(useremail));
-
+        cmd.addArgs(identityArgs(username, useremail));
         cmd.addArgs("commit", "-m", message);
         cmd.execute.ensureOk(true);
     }
@@ -1241,17 +1253,48 @@ class GitRepository {
     }
 
     /** Set annotated tag on `commit`, or on the current commit if not given.
+      *
+      * Params:
+      *     username = tagger name; default from the git configuration.
+      *     useremail = tagger email; default from the git configuration.
       **/
-    void setTag(in string tag_name, in string message = null, in string commit = null)  const
+    void setTag(in string tag_name, in string message = null, in string commit = null,
+            in string username = null, in string useremail = null) const
     in (tag_name.length > 0) {
-        auto cmd = gitCmd
-            .withArgs(
-                "tag",
-                "-a", tag_name,
-                "-m", message.length > 0 ? message : tag_name);
+        auto cmd = gitCmd;
+        cmd.addArgs(identityArgs(username, useremail));
+        cmd.addArgs(
+            "tag",
+            "-a", tag_name,
+            "-m", message.length > 0 ? message : tag_name);
         if (commit.length > 0)
             cmd.addArgs(commit);
         cmd.execute().ensureOk(true);
+    }
+
+    // The identity given to commit and setTag is recorded as author and
+    // tagger in place of the configured one.
+    unittest {
+        import unit_threaded.assertions;
+        import thepath.utils: createTempPath;
+
+        auto root = createTempPath;
+        scope(exit) root.remove();
+
+        auto repo = GitRepository.initialize(root.join("repo"));
+        repo.path.join("f.txt").writeFile("v1");
+        repo.add(repo.path.join("f.txt"));
+        repo.commit("first", username: "Release Bot", useremail: "bot@example.com");
+        repo.setTag("v1", username: "Release Bot", useremail: "bot@example.com");
+
+        repo.gitCmd
+            .withArgs("log", "-1", "--format=%an <%ae>")
+            .execute.ensureOk(true).output.strip
+            .shouldEqual("Release Bot <bot@example.com>");
+        repo.gitCmd
+            .withArgs("for-each-ref", "--format=%(taggername) %(taggeremail)", "refs/tags/v1")
+            .execute.ensureOk(true).output.strip
+            .shouldEqual("Release Bot <bot@example.com>");
     }
 
     /** Push a specific tag to a remote (default: origin). **/

@@ -22,7 +22,7 @@ private import odood.project.assembly.project_assembly: REQUIREMENTS_LOCK_DEPREC
 private import odood.utils.addons.addon: OdooAddon;
 private import odood.git: parseGitURL, GitURL;
 private import odood.cli.core: OdoodCommand, OdoodCLIException;
-private import odood.cli.utils: printLogRecordSimplified;
+private import odood.cli.utils: printLogRecordSimplified, finishReleaseAtHead;
 
 
 /* The files sync and release generate are chosen in the `packaging` section
@@ -328,9 +328,9 @@ class CommandAssemblyRelease: AssemblyCommandBase {
         this.addOption!(commitMessage)("", "commit-message",
             "Commit message for the release commit (default: 'Release <version>').");
         this.addOption!(commitUser)("", "commit-user",
-            "Git author name for the release commit.");
+            "Git name for the release commit and tag.");
         this.addOption!(commitEmail)("", "commit-email",
-            "Git author email for the release commit.");
+            "Git email for the release commit and tag.");
     }
 
     override int execute() {
@@ -403,18 +403,11 @@ class CommandAssemblyRelease: AssemblyCommandBase {
             }
         }
 
-        /* A release tag at HEAD is a release whose push failed: measured
-         * from that tag, the run would find no changes and never push it. */
-        auto head_tag = assembly.releasedAtHead;
-        if (!head_tag.isNull) {
-            infof("Assembly Release: HEAD is already released as %s.",
-                head_tag.get);
-            if (!dryRun && push) {
-                repo.push(with_tag: head_tag.get.toString);
-                infof("Assembly Release: pushed branch and tag to origin.");
-            }
-            return 0;
-        }
+        auto at_head = finishReleaseAtHead(
+            repo, assembly.serie, push: push, dry_run: dryRun,
+            fail_nothing_to_release: failNothingToRelease);
+        if (!at_head.isNull)
+            return at_head.get;
 
         auto result = assembly.prepareRelease(
             base_rev: baseRef.isNull ? null : baseRef.get);
@@ -452,7 +445,10 @@ class CommandAssemblyRelease: AssemblyCommandBase {
             infof("Assembly Release: release artifacts committed.");
         }
 
-        repo.setTag(tag_name);
+        repo.setTag(
+            tag_name,
+            username: commitUser.isNull ? null : commitUser.get,
+            useremail: commitEmail.isNull ? null : commitEmail.get);
         infof("Assembly Release: created tag %s.", tag_name);
 
         if (push) {

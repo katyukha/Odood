@@ -203,14 +203,21 @@ creating a tag. In automation, add `--fail-nothing-to-release` to exit with
 code `1` instead — handy for gating downstream steps that should only run when a
 release was actually cut (see [exit codes](./frequently-used-commands.md#exit-codes-for-automation)).
 
+The working tree must be clean: `release` refuses uncommitted changes, so that
+the tag points at exactly the content the version was computed from. If a
+release was tagged but its push failed, run `release --push` again: it pushes
+the release tagged at HEAD.
+
 Other options, accepted by `hotfix release` as well:
 
 - `-n` / `--dry-run` — show the version that would be released, without
   committing, tagging or pushing; with `--changelog`, also print the changelog
-  preview.
-- `--commit-message`, `--commit-user`, `--commit-email` — message (default
-  `Release <version>`) and author of the release-artifacts commit, e.g. for a CI
-  bot.
+  preview. It works on a dirty tree, so the real run may still refuse it.
+- `--commit-message` — message of the release-artifacts commit (default
+  `Release <version>`).
+- `--commit-user`, `--commit-email` — the git identity recorded in the
+  release commit and the tag, e.g. for a CI bot. Without them, git's own
+  configuration is used: a CI job that has none needs them.
 - `--fail-nothing-to-release` — as described above.
 
 ### First release

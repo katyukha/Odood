@@ -868,6 +868,13 @@ jobs:
       - name: Add current directory as safe directory for git
         run: git config --global --add safe.directory "$(pwd)"
 
+      - name: Stop while an update is pending
+        run: |
+          if git ls-remote --exit-code --heads origin 18.0-assembly-update > /dev/null; then
+            echo "::error::Branch 18.0-assembly-update exists: merge or close its pull request and delete the branch, then run again."
+            exit 1
+          fi
+
       - name: Use current repo as assembly
         run: odood -v -d --config-from-env assembly use .
 
@@ -891,19 +898,7 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - id: check-pr-exists
-        run: |
-          prs=$(gh pr list \
-              --repo "$GITHUB_REPOSITORY" \
-              --head '18.0-assembly-update' \
-              --base '18.0' \
-              --json title \
-              --jq 'length')
-          if ((prs > 0)); then
-              echo "pr_exists=true" >> "$GITHUB_OUTPUT"
-          fi
-      - if: '!steps.check-pr-exists.outputs.pr_exists'
-        run: |
+      - run: |
           gh label create auto-update \
             --repo "$GITHUB_REPOSITORY" \
             --description "Automatic update" \
@@ -917,6 +912,11 @@ jobs:
             -B 18.0 -H 18.0-assembly-update
 ```
 
+The first step stops the workflow while `18.0-assembly-update` exists: each sync starts
+again from `18.0`, so its commit cannot be pushed on top of the branch of an earlier run.
+Merge or close that pull request first, and delete the branch. With *Automatically delete
+head branches* enabled in the repository settings, merging deletes it.
+
 Key flags used in the sync step:
 - `--push-to=18.0-assembly-update` — pushes to a dedicated update branch instead of the current one.
 - `--fail-nothing-to-commit` — exits non-zero if no addons changed, preventing a no-op PR.
@@ -926,8 +926,7 @@ Key flags used in the sync step:
 - `assembly use .` — attaches the checked-out assembly to the image's Odood project (saved in its
   `odood.yml`), so the following `assembly` commands need no `-p .`.
 
-Triggering this workflow creates a draft PR from `18.0-assembly-update` into `18.0` (if one does
-not already exist).
+Triggering this workflow creates a draft PR from `18.0-assembly-update` into `18.0`.
 
 #### Private repo notes
 
@@ -1010,8 +1009,14 @@ The working tree has to be clean when the release runs — commit the sync first
 (in the same job, run the sync with `--commit`) so the tag points at exactly the
 content the version was computed from.
 
+`--commit-user` and `--commit-email` give the git identity of the release commit
+and of the tag. The Odood image has no git identity of its own, so a CI job
+needs them.
+
 If nothing changed since the last release, the command reports that and exits
 successfully; add `--fail-nothing-to-release` to make that an error instead.
+If a release was tagged but its push failed, run the release again: it pushes
+the release tagged at HEAD.
 
 #### Releasing a Docker image
 

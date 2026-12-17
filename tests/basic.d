@@ -631,8 +631,11 @@ void testAssemblyReleaseCLI(Project project) {
     repo.getChangedFiles(staged: false).length.shouldEqual(0);
     repo.getChangedFiles(staged: true).length.shouldEqual(0);
 
-    // A re-run on the released HEAD recognises the release: no new tag.
+    // A re-run on the released HEAD recognises the release: no new tag, and
+    // nothing to release.
     runOdoodCLI(project, "assembly", "release").shouldEqual(0);
+    runOdoodCLI(project, "assembly", "release", "--fail-nothing-to-release")
+        .shouldEqual(1);
     repo.listLocalTags().length.shouldEqual(1);
 
     // A commit that changes no addon leaves nothing to release again.
