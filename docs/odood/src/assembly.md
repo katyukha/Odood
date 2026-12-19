@@ -1015,8 +1015,7 @@ needs them.
 
 If nothing changed since the last release, the command reports that and exits
 successfully; add `--fail-nothing-to-release` to make that an error instead.
-If a release was tagged but its push failed, run the release again: it pushes
-the release tagged at HEAD.
+If the push fails, run the release again.
 
 #### Releasing a Docker image
 

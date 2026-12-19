@@ -737,6 +737,9 @@ class AddonRepository : GitRepository{
              "stale information — fetch the latest changes and recompute.")
                 .format(new_version));
 
+        /* Not `hasChanges`: its `git diff-index` does not refresh stat
+         * info, so a file rewritten with identical content would count as
+         * changed. `git diff` refreshes it. */
         if (check_working_tree)
             enforce!OdoodException(
                 getChangedFiles(staged: false).length == 0

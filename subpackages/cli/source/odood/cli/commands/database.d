@@ -112,8 +112,8 @@ class CommandDatabaseCreate: OdoodCommand {
             dbname,
             demo,
             lang,
-            password.isNull ? null : password.get,
-            country.isNull ? null : country.get);
+            password.get(null),
+            country.get(null));
 
         if (!to_install.empty)
             project.addons.install(dbname, to_install);

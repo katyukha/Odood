@@ -835,15 +835,15 @@ class CommandRepositoryRelease: OdoodCommand {
                 : commitMessage.get;
             repo.commit(
                 msg,
-                commitUser.isNull ? null : commitUser.get,
-                commitEmail.isNull ? null : commitEmail.get);
+                commitUser.get(null),
+                commitEmail.get(null));
             infof("Release artifacts committed.");
         }
 
         repo.setTag(
             result.get.new_version.toString,
-            username: commitUser.isNull ? null : commitUser.get,
-            useremail: commitEmail.isNull ? null : commitEmail.get);
+            username: commitUser.get(null),
+            useremail: commitEmail.get(null));
         infof("Created tag: %s", result.get.new_version);
 
         if (push) {
@@ -1118,15 +1118,15 @@ class CommandRepositoryHotfixRelease: HotfixBranchCommand {
                 : commitMessage.get;
             repo.commit(
                 msg,
-                commitUser.isNull ? null : commitUser.get,
-                commitEmail.isNull ? null : commitEmail.get);
+                commitUser.get(null),
+                commitEmail.get(null));
             infof("Release artifacts committed.");
         }
 
         repo.setTag(
             result.get.new_version.toString,
-            username: commitUser.isNull ? null : commitUser.get,
-            useremail: commitEmail.isNull ? null : commitEmail.get);
+            username: commitUser.get(null),
+            useremail: commitEmail.get(null));
         infof("Created tag: %s", result.get.new_version);
 
         if (push) {

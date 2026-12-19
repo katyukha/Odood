@@ -953,7 +953,7 @@ class CommandAddonsFindInstalled: OdoodCommand {
             auto curr_branch = repo.getCurrBranch;
             spec.addSource(
                 git_url: repo.getRemoteUrl,
-                git_ref: curr_branch.isNull ? null : curr_branch.get,
+                git_ref: curr_branch.get(null),
             );
         }
 

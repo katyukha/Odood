@@ -267,8 +267,8 @@ class CommandAssemblySync: AssemblyCommandBase {
                 assembly.repo.commit(
                     message: commitMessage.isNull ?
                         "[SYNC] Assembly synced" : commitMessage.get,
-                    username: commitUser.isNull ? null : commitUser.get,
-                    useremail: commitEmail.isNull ? null : commitEmail.get);
+                    username: commitUser.get(null),
+                    useremail: commitEmail.get(null));
             } else {
                 warningf("Assembly Sync: There is no changes to be committed!");
                 if (failNothingToCommit)
@@ -280,7 +280,7 @@ class CommandAssemblySync: AssemblyCommandBase {
 
         if (push || !pushTo.isNull)
             assembly.push(
-                branch_name: pushTo.isNull ? null : pushTo.get);
+                branch_name: pushTo.get(null));
         return 0;
     }
 }
@@ -410,7 +410,7 @@ class CommandAssemblyRelease: AssemblyCommandBase {
             return at_head.get;
 
         auto result = assembly.prepareRelease(
-            base_rev: baseRef.isNull ? null : baseRef.get);
+            base_rev: baseRef.get(null));
 
         if (result.isNull) {
             infof("Assembly Release: nothing to release, no changes detected.");
@@ -440,15 +440,15 @@ class CommandAssemblyRelease: AssemblyCommandBase {
             repo.commit(
                 message: commitMessage.isNull
                     ? "Release %s".format(tag_name) : commitMessage.get,
-                username: commitUser.isNull ? null : commitUser.get,
-                useremail: commitEmail.isNull ? null : commitEmail.get);
+                username: commitUser.get(null),
+                useremail: commitEmail.get(null));
             infof("Assembly Release: release artifacts committed.");
         }
 
         repo.setTag(
             tag_name,
-            username: commitUser.isNull ? null : commitUser.get,
-            useremail: commitEmail.isNull ? null : commitEmail.get);
+            username: commitUser.get(null),
+            useremail: commitEmail.get(null));
         infof("Assembly Release: created tag %s.", tag_name);
 
         if (push) {
@@ -688,13 +688,13 @@ class CommandAssemblyUpgradeSources: AssemblyCommandBase {
             project.assembly.raw.repo.commit(
                 message: commitMessage.isNull ?
                     "[UPGRADE] Upgrade assembly source refs" : commitMessage.get,
-                username: commitUser.isNull ? null : commitUser.get,
-                useremail: commitEmail.isNull ? null : commitEmail.get);
+                username: commitUser.get(null),
+                useremail: commitEmail.get(null));
         }
 
         if (push || !pushTo.isNull)
             project.assembly.raw.push(
-                branch_name: pushTo.isNull ? null : pushTo.get);
+                branch_name: pushTo.get(null));
 
         return 0;
     }
@@ -769,7 +769,7 @@ class CommandAssemblyAddAddon: AssemblyCommandBase {
         foreach(name; to_add)
             assembly.raw.addAddon(
                 name: name,
-                source_name: source.isNull ? null : source.get,
+                source_name: source.get(null),
                 from_odoo_apps: odooApps);
 
         assembly.raw.save();
@@ -781,11 +781,11 @@ class CommandAssemblyAddAddon: AssemblyCommandBase {
                 message: commitMessage.isNull ?
                     "[ASSEMBLY] Add addon(s): %s".format(to_add.join(", ")) :
                     commitMessage.get,
-                username: commitUser.isNull ? null : commitUser.get,
-                useremail: commitEmail.isNull ? null : commitEmail.get);
+                username: commitUser.get(null),
+                useremail: commitEmail.get(null));
 
         if (push || !pushTo.isNull)
-            assembly.raw.push(branch_name: pushTo.isNull ? null : pushTo.get);
+            assembly.raw.push(branch_name: pushTo.get(null));
         else if (!commit)
             infof("Run 'odood assembly sync' to fetch the new addon(s).");
 
@@ -827,11 +827,11 @@ abstract class AssemblyDefinitionCommandBase: AssemblyCommandBase {
         if (commit || push || !pushTo.isNull)
             assembly.repo.commit(
                 message: commitMessage.isNull ? default_message : commitMessage.get,
-                username: commitUser.isNull ? null : commitUser.get,
-                useremail: commitEmail.isNull ? null : commitEmail.get);
+                username: commitUser.get(null),
+                useremail: commitEmail.get(null));
 
         if (push || !pushTo.isNull)
-            assembly.push(branch_name: pushTo.isNull ? null : pushTo.get);
+            assembly.push(branch_name: pushTo.get(null));
     }
 }
 
@@ -880,9 +880,9 @@ abstract class AssemblySourceCommandBase: AssemblyDefinitionCommandBase {
     protected void addNewSource(Assembly assembly, in string git_url) {
         assembly.addSource(
             git_url: GitURL(git_url),
-            name: name.isNull ? null : name.get,
-            git_ref: gitRef.isNull ? null : gitRef.get,
-            access_group: accessGroup.isNull ? null : accessGroup.get);
+            name: name.get(null),
+            git_ref: gitRef.get(null),
+            access_group: accessGroup.get(null));
     }
 }
 
